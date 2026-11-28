@@ -77,8 +77,8 @@ class ErrorFingerprintTest {
     @Test
     @DisplayName("예외 없는 로그는 클래스 + 값이 채워지기 전 문구로 묶는다 (채워진 값이 달라도 같은 지문)")
     void groupsByTemplateWithoutThrowable() {
-        ErrorFingerprint first = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "유저 {} 실패", "유저 1 실패", null, null, null, null));
-        ErrorFingerprint second = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "유저 {} 실패", "유저 2 실패", null, null, null, null));
+        ErrorFingerprint first = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "유저 {} 실패", "유저 1 실패", null, null, null, null, null));
+        ErrorFingerprint second = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "유저 {} 실패", "유저 2 실패", null, null, null, null, null));
 
         assertThat(first.hash()).isEqualTo(second.hash());
         assertThat(first.title()).isEqualTo("NotificationScheduler");
@@ -88,8 +88,8 @@ class ErrorFingerprintTest {
     @Test
     @DisplayName("묶음 키가 다르면 같은 문구라도 따로 묶는다 (에러 코드별 알림)")
     void groupsByAlertKey() {
-        ErrorFingerprint image = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "CustomException: {}", "a", null, "IMAGE_UPLOAD_FAILED", null, null));
-        ErrorFingerprint weather = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "CustomException: {}", "b", null, "WEATHER_API_ERROR", null, null));
+        ErrorFingerprint image = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "CustomException: {}", "a", null, "IMAGE_UPLOAD_FAILED", null, null, null));
+        ErrorFingerprint weather = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "CustomException: {}", "b", null, "WEATHER_API_ERROR", null, null, null));
 
         assertThat(image.hash()).isNotEqualTo(weather.hash());
         assertThat(image.title()).isEqualTo("IMAGE_UPLOAD_FAILED");
@@ -100,7 +100,7 @@ class ErrorFingerprintTest {
     void groupsByThrowableWhenPresent() {
         IllegalStateException e = failAt("x");
 
-        ErrorFingerprint fromEvent = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "실패", "실패", e, null, null, null));
+        ErrorFingerprint fromEvent = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "실패", "실패", e, null, null, null, null));
 
         assertThat(fromEvent.hash()).isEqualTo(ErrorFingerprint.of(e).hash());
         assertThat(fromEvent.location()).startsWith("ErrorFingerprintTest.failAt:");

@@ -41,7 +41,8 @@ public class ErrorLogAlertAppender extends AppenderBase<ILoggingEvent> {
                     throwableOf(event.getThrowableProxy()),
                     mdc.get(AlertMdc.ALERT_KEY),
                     mdc.get(AlertMdc.HTTP_METHOD),
-                    mdc.get(AlertMdc.HTTP_PATH)
+                    mdc.get(AlertMdc.HTTP_PATH),
+                    mdc.get(AlertMdc.HTTP_ROUTE)
             ));
         } catch (Exception ignored) {
             // 로그를 찍다가 알림 때문에 예외가 나면 안 된다. 여기서 다시 로그를 찍으면 반복될 수 있어 조용히 넘긴다.

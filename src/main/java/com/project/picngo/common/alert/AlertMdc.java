@@ -10,6 +10,8 @@ public final class AlertMdc {
     public static final String ALERT_KEY = "alert.key";
     public static final String HTTP_METHOD = "http.method";
     public static final String HTTP_PATH = "http.path";
+    /** 값이 채워지기 전 경로 틀 (예: /courses/{courseId}). 공개 저장소 이슈에는 실제 경로 대신 이것을 쓴다. */
+    public static final String HTTP_ROUTE = "http.route";
 
     private AlertMdc() {
     }

@@ -86,8 +86,8 @@ class ServerErrorAlerterTest {
     @Test
     @DisplayName("묶음 키가 다르면 같은 문구라도 각각 보낸다")
     void differentAlertKeysAreSentSeparately() {
-        alerter.alert(new ErrorLogEvent(LOGGER, "CustomException: {}", "a", null, "IMAGE_UPLOAD_FAILED", "POST", "/images"));
-        alerter.alert(new ErrorLogEvent(LOGGER, "CustomException: {}", "b", null, "WEATHER_API_ERROR", "GET", "/weather"));
+        alerter.alert(new ErrorLogEvent(LOGGER, "CustomException: {}", "a", null, "IMAGE_UPLOAD_FAILED", "POST", "/images", "/images"));
+        alerter.alert(new ErrorLogEvent(LOGGER, "CustomException: {}", "b", null, "WEATHER_API_ERROR", "GET", "/weather", "/weather"));
 
         verify(sender, times(2)).send(anyString(), anyMap());
     }
@@ -110,7 +110,7 @@ class ServerErrorAlerterTest {
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
 
         alerter.alert(new ErrorLogEvent(LOGGER, "코스 {} 저장 실패", "코스 12 저장 실패",
-                new IllegalStateException("boom"), null, "PATCH", "/courses/12"));
+                new IllegalStateException("boom"), null, "PATCH", "/courses/12", "/courses/{courseId}"));
 
         verify(sender).send(eq(WEBHOOK), payload.capture());
         Map<String, Object> embed = ((List<Map<String, Object>>) payload.getValue().get("embeds")).get(0);
@@ -122,6 +122,24 @@ class ServerErrorAlerterTest {
                 .contains("코스 12 저장 실패")
                 .contains("boom");
         assertThat(payload.getValue().toString()).doesNotContain(WEBHOOK);
+        // 저장소를 설정하지 않으면 이슈 링크도 없다.
+        assertThat(description).doesNotContain("GitHub 이슈 만들기");
+    }
+
+    @Test
+    @DisplayName("저장소가 설정돼 있으면 메시지 끝에 'GitHub 이슈 만들기' 링크를 붙인다")
+    @SuppressWarnings("unchecked")
+    void appendsIssueLinkWhenRepositorySet() {
+        ServerErrorAlerter withRepo = new ServerErrorAlerter(WEBHOOK, "prod", "Pic-N-Go/PNG_backend",
+                sender, Runnable::run, Clock.systemUTC());
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+
+        withRepo.alert(event(new IllegalStateException("boom"), null));
+
+        verify(sender).send(eq(WEBHOOK), payload.capture());
+        Map<String, Object> embed = ((List<Map<String, Object>>) payload.getValue().get("embeds")).get(0);
+        assertThat((String) embed.get("description"))
+                .contains("[📝 GitHub 이슈 만들기](https://github.com/Pic-N-Go/PNG_backend/issues/new?title=");
     }
 
     @Test
@@ -130,7 +148,7 @@ class ServerErrorAlerterTest {
     void payloadWithoutRequest() {
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
 
-        alerter.alert(new ErrorLogEvent(LOGGER, "스케줄러 실패", "스케줄러 실패", null, null, null, null));
+        alerter.alert(new ErrorLogEvent(LOGGER, "스케줄러 실패", "스케줄러 실패", null, null, null, null, null));
 
         verify(sender).send(eq(WEBHOOK), payload.capture());
         Map<String, Object> embed = ((List<Map<String, Object>>) payload.getValue().get("embeds")).get(0);
@@ -151,6 +169,6 @@ class ServerErrorAlerterTest {
     }
 
     private static ErrorLogEvent event(Throwable e, String alertKey) {
-        return new ErrorLogEvent(LOGGER, "실패", "실패", e, alertKey, null, null);
+        return new ErrorLogEvent(LOGGER, "실패", "실패", e, alertKey, null, null, null);
     }
 }

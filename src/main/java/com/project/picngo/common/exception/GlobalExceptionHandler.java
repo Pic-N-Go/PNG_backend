@@ -26,6 +26,7 @@ import com.project.picngo.common.exception.code.CourseErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.web.servlet.HandlerMapping;
 
 @Slf4j
 @RestControllerAdvice
@@ -215,6 +216,10 @@ public class GlobalExceptionHandler {
         try {
             MDC.put(AlertMdc.HTTP_METHOD, request.getMethod());
             MDC.put(AlertMdc.HTTP_PATH, request.getRequestURI());
+            // 경로 틀(/courses/{courseId})은 컨트롤러 매핑이 끝난 요청에만 있다. 공개 이슈에는 실제 경로 대신 이것을 쓴다.
+            if (request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String route) {
+                MDC.put(AlertMdc.HTTP_ROUTE, route);
+            }
             if (alertKey != null) {
                 MDC.put(AlertMdc.ALERT_KEY, alertKey);
             }
@@ -222,6 +227,7 @@ public class GlobalExceptionHandler {
         } finally {
             MDC.remove(AlertMdc.HTTP_METHOD);
             MDC.remove(AlertMdc.HTTP_PATH);
+            MDC.remove(AlertMdc.HTTP_ROUTE);
             MDC.remove(AlertMdc.ALERT_KEY);
         }
     }
