@@ -540,6 +540,9 @@ public class UserService {
 		// 재발급 경로를 의도적으로 닫는다. 액세스 토큰은 만료를 기다리지만(최대 1시간),
 		// 리프레시 토큰이 살아 있으면 그 뒤로도 세션이 이어진다.
 		refreshTokenService.revokeAllByUserId(userId);
+		// 탈퇴한 사람에게 출사알림·커뮤니티 푸시가 계속 가지 않도록 기기 토큰을 지운다.
+		// 탈퇴를 취소하면 앱이 로그인할 때 토큰을 다시 등록한다.
+		notificationService.removeFcmToken(userId);
 
 		return appleRefreshToken;
 	}
@@ -576,6 +579,8 @@ public class UserService {
 			// 지울 키를 잃어버려 개인정보인 사진만 저장소에 영구히 남는다.
 			String uploadedImageKey = user.getProfileImageUrl();
 			user.purgePersonalData();
+			// 기기 토큰도 기기를 식별하는 개인정보다. 탈퇴 때 이미 지웠더라도 파기 시점에 한 번 더 확인한다.
+			notificationService.removeFcmToken(user.getId());
 			deleteAfterCommit(uploadedImageKey);
 			purged++;
 		}
