@@ -54,7 +54,7 @@ public class AccessibilityTourSyncConsumer {
         } catch (RuntimeException e) {
             syncStatusManager.markStageRetrying(
                     message.jobId(), TourApiSyncStatusManager.Stage.ACCESSIBILITY, e.getMessage());
-            log.error("[AccessibilityTourSyncConsumer] 실패, RabbitMQ 재시도 대상: {}", e.getMessage(), e);
+            log.warn("[AccessibilityTourSyncConsumer] 실패, RabbitMQ 재시도 대상: {}", e.getMessage(), e);
             throw e;
         }
 

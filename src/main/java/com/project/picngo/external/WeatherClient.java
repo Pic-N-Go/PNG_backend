@@ -120,7 +120,7 @@ public class WeatherClient {
             apiResponse = call.get();
 
             if (apiResponse == null) {
-                log.error("기상청 API 응답이 null입니다.");
+                log.warn("기상청 API 응답이 null입니다.");
                 throw new CustomException(ExternalApiErrorCode.WEATHER_API_ERROR);
             }
         } catch (CallNotPermittedException e) {
@@ -135,7 +135,7 @@ public class WeatherClient {
         if (apiResponse.response() == null || apiResponse.response().body() == null 
                 || apiResponse.response().body().items() == null || apiResponse.response().body().items().item() == null) {
             String errMsg = "API Header Code: " + (apiResponse.response() != null && apiResponse.response().header() != null ? apiResponse.response().header().resultCode() : "NULL");
-            log.error("기상청 응답에 body가 없습니다. {}", errMsg);
+            log.warn("기상청 응답에 body가 없습니다. {}", errMsg);
             throw new CustomException(ExternalApiErrorCode.WEATHER_API_ERROR);
         }
 

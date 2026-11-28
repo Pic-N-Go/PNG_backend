@@ -70,7 +70,7 @@ public class AccessibilityTourApiClient {
             validateListResponse(response);
             return response;
         } catch (WebClientResponseException e) {
-            log.error("[AccessibilityTourApiClient] 목록 HTTP 오류 [status={}]: body={}",
+            log.warn("[AccessibilityTourApiClient] 목록 HTTP 오류 [status={}]: body={}",
                     e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException("무장애 목록 API HTTP 오류: " + e.getStatusCode(), e);
         } catch (IllegalStateException e) {
@@ -104,7 +104,7 @@ public class AccessibilityTourApiClient {
                     .findFirst()
                     .orElse(null);
         } catch (WebClientResponseException e) {
-            log.error("[AccessibilityTourApiClient] 상세 HTTP 오류 (contentId={}, status={}): body={}",
+            log.warn("[AccessibilityTourApiClient] 상세 HTTP 오류 (contentId={}, status={}): body={}",
                     contentId, e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException("무장애 상세 API HTTP 오류: " + e.getStatusCode(), e);
         } catch (IllegalStateException e) {

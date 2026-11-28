@@ -81,13 +81,13 @@ public class PhotoAwardApiClient {
 
             return parseAndValidateResponse(rawResponse, "phokoAwrdList (lDongRegnCd=" + lDongRegnCd + ", keyword=" + keyword + ", page=" + pageNo + ")");
         } catch (WebClientResponseException e) {
-            log.error("[PhotoAwardApiClient] phokoAwrdList HTTP 오류 (lDongRegnCd={}, keyword={}, page={}): {} - {}",
+            log.warn("[PhotoAwardApiClient] phokoAwrdList HTTP 오류 (lDongRegnCd={}, keyword={}, page={}): {} - {}",
                     lDongRegnCd, keyword, pageNo, e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException("사진공모전 API HTTP 오류: " + e.getStatusCode() + " " + e.getResponseBodyAsString(), e);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            log.error("[PhotoAwardApiClient] phokoAwrdList 호출 실패 (lDongRegnCd={}, keyword={}, page={}): {}",
+            log.warn("[PhotoAwardApiClient] phokoAwrdList 호출 실패 (lDongRegnCd={}, keyword={}, page={}): {}",
                     lDongRegnCd, keyword, pageNo, e.getMessage());
             throw new IllegalStateException("사진공모전 API 호출 실패: " + e.getMessage(), e);
         }
@@ -125,13 +125,13 @@ public class PhotoAwardApiClient {
 
             return parseAndValidateResponse(rawResponse, "phokoAwrdSyncList (lDongRegnCd=" + lDongRegnCd + ", page=" + pageNo + ")");
         } catch (WebClientResponseException e) {
-            log.error("[PhotoAwardApiClient] phokoAwrdSyncList HTTP 오류 (lDongRegnCd={}, page={}): {} - {}",
+            log.warn("[PhotoAwardApiClient] phokoAwrdSyncList HTTP 오류 (lDongRegnCd={}, page={}): {} - {}",
                     lDongRegnCd, pageNo, e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException("사진공모전 동기화 API HTTP 오류: " + e.getStatusCode() + " " + e.getResponseBodyAsString(), e);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            log.error("[PhotoAwardApiClient] phokoAwrdSyncList 호출 실패 (lDongRegnCd={}, page={}): {}",
+            log.warn("[PhotoAwardApiClient] phokoAwrdSyncList 호출 실패 (lDongRegnCd={}, page={}): {}",
                     lDongRegnCd, pageNo, e.getMessage());
             throw new IllegalStateException("사진공모전 동기화 API 호출 실패: " + e.getMessage(), e);
         }
@@ -166,7 +166,7 @@ public class PhotoAwardApiClient {
             }
             if (rawResponse.trim().startsWith("<")) {
                 String xmlErr = extractXmlError(rawResponse);
-                log.error("[PhotoAwardApiClient] ldongCode XML 에러 수신: {}", xmlErr);
+                log.warn("[PhotoAwardApiClient] ldongCode XML 에러 수신: {}", xmlErr);
                 throw new IllegalStateException("공공데이터포털 ldongCode 에러: " + xmlErr);
             }
             return objectMapper.readValue(rawResponse, LdongCodeApiResponse.class);
@@ -189,7 +189,7 @@ public class PhotoAwardApiClient {
         // 공공데이터포털 인증/시스템 에러는 XML 형태로 반환됨
         if (trimmed.startsWith("<")) {
             String xmlErr = extractXmlError(trimmed);
-            log.error("[PhotoAwardApiClient] {} 공공데이터포털 XML 에러 응답 수신: {}", context, xmlErr);
+            log.warn("[PhotoAwardApiClient] {} 공공데이터포털 XML 에러 응답 수신: {}", context, xmlErr);
             throw new IllegalStateException("공공데이터포털 API 에러: " + xmlErr);
         }
 
@@ -204,7 +204,7 @@ public class PhotoAwardApiClient {
                         log.info("[PhotoAwardApiClient] {} 데이터 없음(NODATA_ERROR, code=03)", context);
                         return emptyResponse();
                     }
-                    log.error("[PhotoAwardApiClient] {} 에러 응답 수신: resultCode={}, resultMsg={}", context, resultCode, resultMsg);
+                    log.warn("[PhotoAwardApiClient] {} 에러 응답 수신: resultCode={}, resultMsg={}", context, resultCode, resultMsg);
                     throw new IllegalStateException(String.format("공공데이터포털 API 에러 [%s]: %s", resultCode, resultMsg));
                 }
             }
@@ -212,7 +212,7 @@ public class PhotoAwardApiClient {
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            log.error("[PhotoAwardApiClient] {} JSON 역직렬화 실패: raw={}, error={}", context, trimmed, e.getMessage());
+            log.warn("[PhotoAwardApiClient] {} JSON 역직렬화 실패: raw={}, error={}", context, trimmed, e.getMessage());
             throw new IllegalStateException("사진공모전 API 응답 파싱 실패: " + e.getMessage(), e);
         }
     }
