@@ -88,14 +88,14 @@ public class TourApiClient {
             validateResponse(response, "areaBasedList");
             return response;
         } catch (WebClientResponseException e) {
-            log.error("[TourApiClient] areaBasedList HTTP 오류 [status={}]: body={}",
+            log.warn("[TourApiClient] areaBasedList HTTP 오류 [status={}]: body={}",
                     e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException(String.format("TourAPI areaBasedList HTTP 오류 [%s]: %s",
                     e.getStatusCode(), e.getResponseBodyAsString()), e);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            log.error("[TourApiClient] areaBasedList 호출 실패 (contentTypeId={}, areaCode={}, pageNo={}): cause={}",
+            log.warn("[TourApiClient] areaBasedList 호출 실패 (contentTypeId={}, areaCode={}, pageNo={}): cause={}",
                     contentTypeId, areaCode, pageNo, e.getMessage());
             throw new IllegalStateException(String.format("TourAPI areaBasedList 호출 실패: %s", e.getMessage()), e);
         }
@@ -142,14 +142,14 @@ public class TourApiClient {
             validateResponse(response, "searchFestival");
             return response;
         } catch (WebClientResponseException e) {
-            log.error("[TourApiClient] searchFestival HTTP 오류 [status={}]: body={}",
+            log.warn("[TourApiClient] searchFestival HTTP 오류 [status={}]: body={}",
                     e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException(String.format("TourAPI searchFestival HTTP 오류 [%s]: %s",
                     e.getStatusCode(), e.getResponseBodyAsString()), e);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            log.error("[TourApiClient] searchFestival 호출 실패 (areaCode={}, pageNo={}): cause={}",
+            log.warn("[TourApiClient] searchFestival 호출 실패 (areaCode={}, pageNo={}): cause={}",
                     areaCode, pageNo, e.getMessage());
             throw new IllegalStateException(String.format("TourAPI searchFestival 호출 실패: %s", e.getMessage()), e);
         }
@@ -161,14 +161,14 @@ public class TourApiClient {
 
     private void validateResponse(TourApiResponse response, String apiName) {
         if (response == null || response.response() == null) {
-            log.error("[TourApiClient] {} 응답이 비어있습니다 (null)", apiName);
+            log.warn("[TourApiClient] {} 응답이 비어있습니다 (null)", apiName);
             throw new IllegalStateException(String.format("TourAPI %s 응답이 null입니다.", apiName));
         }
         if (response.response().header() != null) {
             String resultCode = response.response().header().resultCode();
             String resultMsg = response.response().header().resultMsg();
             if (resultCode != null && !"0000".equals(resultCode)) {
-                log.error("[TourApiClient] {} 에러 응답 수신: resultCode={}, resultMsg={}", apiName, resultCode, resultMsg);
+                log.warn("[TourApiClient] {} 에러 응답 수신: resultCode={}, resultMsg={}", apiName, resultCode, resultMsg);
                 throw new IllegalStateException(String.format("TourAPI %s 에러 응답: [%s] %s", apiName, resultCode, resultMsg));
             }
         }

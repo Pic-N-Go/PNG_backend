@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class ErrorFingerprintTest {
 
+    private static final String LOGGER = "com.project.picngo.notification.service.NotificationScheduler";
+
     @Test
     @DisplayName("같은 위치에서 같은 예외가 나면 메시지가 달라도 지문이 같다")
     void sameSiteSameFingerprint() {
@@ -41,7 +43,7 @@ class ErrorFingerprintTest {
 
         ErrorFingerprint fingerprint = ErrorFingerprint.of(wrapped);
 
-        assertThat(fingerprint.exceptionType()).isEqualTo("RuntimeException");
+        assertThat(fingerprint.title()).isEqualTo("RuntimeException");
         assertThat(fingerprint.rootCauseType()).isEqualTo("IllegalStateException");
         assertThat(fingerprint.location()).startsWith("ErrorFingerprintTest.failAt:");
     }
@@ -70,6 +72,38 @@ class ErrorFingerprintTest {
         });
 
         assertThat(ErrorFingerprint.of(proxied).location()).isEqualTo("CourseService.update:42");
+    }
+
+    @Test
+    @DisplayName("예외 없는 로그는 클래스 + 값이 채워지기 전 문구로 묶는다 (채워진 값이 달라도 같은 지문)")
+    void groupsByTemplateWithoutThrowable() {
+        ErrorFingerprint first = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "유저 {} 실패", "유저 1 실패", null, null, null, null, null));
+        ErrorFingerprint second = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "유저 {} 실패", "유저 2 실패", null, null, null, null, null));
+
+        assertThat(first.hash()).isEqualTo(second.hash());
+        assertThat(first.title()).isEqualTo("NotificationScheduler");
+        assertThat(first.location()).isEqualTo("NotificationScheduler");
+    }
+
+    @Test
+    @DisplayName("묶음 키가 다르면 같은 문구라도 따로 묶는다 (에러 코드별 알림)")
+    void groupsByAlertKey() {
+        ErrorFingerprint image = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "CustomException: {}", "a", null, "IMAGE_UPLOAD_FAILED", null, null, null));
+        ErrorFingerprint weather = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "CustomException: {}", "b", null, "WEATHER_API_ERROR", null, null, null));
+
+        assertThat(image.hash()).isNotEqualTo(weather.hash());
+        assertThat(image.title()).isEqualTo("IMAGE_UPLOAD_FAILED");
+    }
+
+    @Test
+    @DisplayName("예외가 함께 찍힌 로그는 예외 위치로 묶는다")
+    void groupsByThrowableWhenPresent() {
+        IllegalStateException e = failAt("x");
+
+        ErrorFingerprint fromEvent = ErrorFingerprint.from(new ErrorLogEvent(LOGGER, "실패", "실패", e, null, null, null, null));
+
+        assertThat(fromEvent.hash()).isEqualTo(ErrorFingerprint.of(e).hash());
+        assertThat(fromEvent.location()).startsWith("ErrorFingerprintTest.failAt:");
     }
 
     private static IllegalStateException failAt(String message) {

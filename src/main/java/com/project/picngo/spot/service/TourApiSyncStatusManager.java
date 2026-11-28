@@ -145,7 +145,7 @@ public class TourApiSyncStatusManager {
         lastCompletedAt = LocalDateTime.now();
         lastError = errorMessage;
         isRunning.set(false);
-        log.error("[TourApiSyncLock] 전체 동기화 파이프라인 실패: jobId={}, error={}", jobId, errorMessage);
+        log.warn("[TourApiSyncLock] 전체 동기화 파이프라인 실패: jobId={}, error={}", jobId, errorMessage);
     }
 
     private TourApiSyncStageStatus overallStatus() {

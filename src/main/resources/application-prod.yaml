@@ -46,4 +46,7 @@ management:
 alert:
   discord:
     webhook-url: ${DISCORD_WEBHOOK_URL:}
+  # 알림 메시지에 "GitHub 이슈 만들기" 링크를 붙일 저장소. 비우면 링크를 붙이지 않는다.
+  github:
+    issue-repository: Pic-N-Go/PNG_backend
 

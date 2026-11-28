@@ -67,7 +67,7 @@ public class PetTourApiClient {
             validateResponse(response);
             return response;
         } catch (WebClientResponseException e) {
-            log.error("[PetTourApiClient] 목록 HTTP 오류 [status={}]: body={}",
+            log.warn("[PetTourApiClient] 목록 HTTP 오류 [status={}]: body={}",
                     e.getStatusCode(), e.getResponseBodyAsString());
             throw new IllegalStateException("반려동물 목록 API HTTP 오류: " + e.getStatusCode(), e);
         } catch (IllegalStateException e) {

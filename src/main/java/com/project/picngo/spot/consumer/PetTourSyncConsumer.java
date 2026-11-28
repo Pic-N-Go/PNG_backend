@@ -54,7 +54,7 @@ public class PetTourSyncConsumer {
         } catch (RuntimeException e) {
             syncStatusManager.markStageRetrying(message.jobId(), TourApiSyncStatusManager.Stage.PET, e.getMessage());
             // 예외를 다시 던져 Spring AMQP 재시도와 DLQ 처리가 동작하게 한다.
-            log.error("[PetTourSyncConsumer] 펫 동기화 실패, RabbitMQ 재시도 대상: source={}, cause={}",
+            log.warn("[PetTourSyncConsumer] 펫 동기화 실패, RabbitMQ 재시도 대상: source={}, cause={}",
                     message.sourceSyncType(), e.getMessage(), e);
             throw e;
         }

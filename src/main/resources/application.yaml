@@ -92,7 +92,9 @@ spring:
         default-requeue-rejected: false
         retry:
           enabled: true
-          max-attempts: 2
+          # 실패하면 1번 더 시도한다(총 2번). 스프링 부트 4에서 max-attempts가 max-retries로 바뀌어
+          # 예전 이름은 무시되고 기본값(재시도 3번, 총 4번)이 쓰이고 있었다.
+          max-retries: 1
 
 weather:
   api:

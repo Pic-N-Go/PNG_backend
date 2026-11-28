@@ -73,6 +73,24 @@ public class NotificationService {
         });
     }
 
+    /**
+     * 탈퇴·파기된 계정의 FCM 토큰을 지운다. 캐시도 맞춰 발송 대상(활성 유저 Set)에서 빠지게 한다.
+     *
+     * <p>푸시는 컨슈머가 발송 직전에 DB에서 토큰을 읽어 보내므로, 여기서 지우면 더 이상 가지 않는다.
+     * 탈퇴 계정은 인증을 통과하지 못해 토큰을 다시 등록할 수도 없다.
+     * 탈퇴를 취소하면 앱이 로그인할 때 토큰을 다시 등록한다.
+     */
+    @Transactional
+    public void removeFcmToken(Long userId) {
+        notificationSettingRepository.findByUserId(userId).ifPresent(setting -> {
+            if (setting.getFcmToken() == null) {
+                return;
+            }
+            setting.updateFcmToken(null);
+            notificationCacheService.updateCachedSetting(userId, setting);
+        });
+    }
+
     @Transactional
     public void markAsRead(Long id, Long userId) {
         Notification notification = notificationRepository.findById(id)

@@ -16,10 +16,12 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.CannotCreateTransactionException;
 
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -100,5 +102,48 @@ class NotificationPushConsumerTest {
 
         // 실패에 사용한 토큰을 함께 전달해야 한다 (그 사이 갱신됐으면 정리 스킵하도록)
         verify(notificationService).handleInvalidToken(1L, "dead-token");
+    }
+
+    @Test
+    @DisplayName("FCM 일시 장애: 선점(이력)을 풀고 예외를 던져 재시도 → DLQ로 보낸다")
+    void transientFailureReleasesClaimAndRethrows() {
+        NotificationSetting setting = NotificationSetting.builder().userId(1L).fcmToken("valid-token").build();
+        when(notificationSettingRepository.findByUserId(1L)).thenReturn(Optional.of(setting));
+        doThrow(new CustomException(NotificationErrorCode.FCM_SEND_FAILED))
+                .when(fcmService).sendMessage(anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        assertThatThrownBy(() -> consumer.consumePushEvent(dto("WEATHER_MATCH:1:10:20260728:MORNING")))
+                .isInstanceOf(CustomException.class);
+
+        // 이력을 지워야 재시도 때 중복으로 오인해 건너뛰지 않는다
+        verify(notificationRepository).delete(any(Notification.class));
+    }
+
+    @Test
+    @DisplayName("DB 저장 자체가 실패하면 지울 것 없이 그대로 던져 재시도한다")
+    void saveFailureRethrowsWithoutRelease() {
+        when(notificationRepository.saveAndFlush(any(Notification.class)))
+                .thenThrow(new CannotCreateTransactionException("db down"));
+
+        assertThatThrownBy(() -> consumer.consumePushEvent(dto("WEATHER_MATCH:1:10:20260728:MORNING")))
+                .isInstanceOf(CannotCreateTransactionException.class);
+
+        verify(notificationRepository, never()).delete(any(Notification.class));
+        verify(fcmService, never()).sendMessage(anyString(), anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    @DisplayName("무효 토큰은 재시도해도 같으므로 예외를 던지지 않고, 이력도 지우지 않는다")
+    void invalidTokenIsNotRetried() {
+        NotificationSetting setting = NotificationSetting.builder().userId(1L).fcmToken("dead-token").build();
+        when(notificationSettingRepository.findByUserId(1L)).thenReturn(Optional.of(setting));
+        doThrow(new CustomException(NotificationErrorCode.FCM_TOKEN_INVALID))
+                .when(fcmService).sendMessage(anyString(), anyString(), anyString(), anyString(), anyLong());
+        doThrow(new RuntimeException("cleanup failed")).when(notificationService).handleInvalidToken(anyLong(), anyString());
+
+        assertThatCode(() -> consumer.consumePushEvent(dto("WEATHER_MATCH:1:10:20260728:MORNING")))
+                .doesNotThrowAnyException();
+
+        verify(notificationRepository, never()).delete(any(Notification.class));
     }
 }

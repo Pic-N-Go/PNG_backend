@@ -63,7 +63,7 @@ public class TourApiSyncConsumer {
             syncStatusManager.markSpotCompleted(message.jobId(), saved);
             log.info("[TourApiSyncConsumer] 동기화 작업 완료 처리: scope={}, saved={}", message.syncType(), saved);
         } catch (RuntimeException e) {
-            log.error("[TourApiSyncConsumer] 동기화 작업 실패: scope={}, areaCode={}, cause={}",
+            log.warn("[TourApiSyncConsumer] 동기화 작업 실패: scope={}, areaCode={}, cause={}",
                     message.syncType(), message.areaCode(), e.getMessage(), e);
             syncStatusManager.markStageRetrying(
                     message.jobId(),
