@@ -60,4 +60,29 @@ class NotificationServiceTest {
         assertThat(setting.getFcmToken()).isEqualTo("new-token"); // 보존됨
         verify(notificationCacheService, never()).updateCachedSetting(anyLong(), any());
     }
+
+    @Test
+    @DisplayName("탈퇴 계정의 토큰을 지우고 캐시를 맞춰 발송 대상에서 뺀다")
+    void removeFcmToken_clearsAndSyncsCache() {
+        NotificationSetting setting = NotificationSetting.builder().userId(7L).fcmToken("device-token").build();
+        when(notificationSettingRepository.findByUserId(7L)).thenReturn(Optional.of(setting));
+
+        notificationService.removeFcmToken(7L);
+
+        assertThat(setting.getFcmToken()).isNull();
+        verify(notificationCacheService).updateCachedSetting(7L, setting);
+    }
+
+    @Test
+    @DisplayName("토큰이 이미 없거나 알림 설정이 없으면 아무것도 하지 않는다")
+    void removeFcmToken_noTokenIsNoop() {
+        NotificationSetting setting = NotificationSetting.builder().userId(7L).build();
+        when(notificationSettingRepository.findByUserId(7L)).thenReturn(Optional.of(setting));
+        when(notificationSettingRepository.findByUserId(8L)).thenReturn(Optional.empty());
+
+        notificationService.removeFcmToken(7L);
+        notificationService.removeFcmToken(8L);
+
+        verify(notificationCacheService, never()).updateCachedSetting(anyLong(), any());
+    }
 }
