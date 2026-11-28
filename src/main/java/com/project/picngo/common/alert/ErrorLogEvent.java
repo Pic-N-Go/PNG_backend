@@ -9,7 +9,8 @@ package com.project.picngo.common.alert;
  * @param throwable       함께 찍힌 예외 (없으면 null)
  * @param alertKey        같은 문구를 나눠 묶을 키 (없으면 null)
  * @param httpMethod      요청 중에 난 에러면 HTTP 메서드 (없으면 null)
- * @param httpPath        요청 중에 난 에러면 경로 (없으면 null)
+ * @param httpPath        요청 중에 난 에러면 실제 경로 (예: /courses/12, 없으면 null)
+ * @param httpRoute       요청 중에 난 에러면 경로 틀 (예: /courses/{courseId}, 없으면 null)
  */
 public record ErrorLogEvent(
         String loggerName,
@@ -18,6 +19,7 @@ public record ErrorLogEvent(
         Throwable throwable,
         String alertKey,
         String httpMethod,
-        String httpPath
+        String httpPath,
+        String httpRoute
 ) {
 }

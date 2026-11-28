@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.servlet.HandlerMapping;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -65,6 +66,18 @@ class GlobalExceptionHandlerAlertMdcTest {
                 .containsEntry(AlertMdc.HTTP_METHOD, "PATCH")
                 .containsEntry(AlertMdc.HTTP_PATH, "/courses/12");
         assertThat(MDC.get(AlertMdc.HTTP_METHOD)).isNull();
+    }
+
+    @Test
+    @DisplayName("컨트롤러 매핑이 끝난 요청이면 경로 틀(/courses/{courseId})도 함께 남기고, 찍은 뒤 지운다")
+    void carriesRouteTemplate() {
+        MockHttpServletRequest request = request("PATCH", "/courses/12");
+        request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/courses/{courseId}");
+
+        handler.handleException(new IllegalStateException("boom"), request);
+
+        assertThat(appender.lastErrorMdc()).containsEntry(AlertMdc.HTTP_ROUTE, "/courses/{courseId}");
+        assertThat(MDC.get(AlertMdc.HTTP_ROUTE)).isNull();
     }
 
     private static MockHttpServletRequest request(String method, String path) {

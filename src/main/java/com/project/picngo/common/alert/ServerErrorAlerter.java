@@ -40,6 +40,8 @@ public class ServerErrorAlerter {
 
     private final String webhookUrl;
     private final String environment;
+    // "이슈 만들기" 링크를 붙일 GitHub 저장소 (owner/repo). 비어 있으면 링크를 붙이지 않는다.
+    private final String issueRepository;
     private final DiscordWebhookSender sender;
     private final Executor executor;
     private final Clock clock;
@@ -49,15 +51,22 @@ public class ServerErrorAlerter {
     public ServerErrorAlerter(
             @Value("${alert.discord.webhook-url:}") String webhookUrl,
             @Value("${spring.profiles.active:local}") String environment,
+            @Value("${alert.github.issue-repository:}") String issueRepository,
             DiscordWebhookSender sender,
             @Qualifier("errorAlertExecutor") Executor executor
     ) {
-        this(webhookUrl, environment, sender, executor, Clock.systemUTC());
+        this(webhookUrl, environment, issueRepository, sender, executor, Clock.systemUTC());
     }
 
     ServerErrorAlerter(String webhookUrl, String environment, DiscordWebhookSender sender, Executor executor, Clock clock) {
+        this(webhookUrl, environment, "", sender, executor, clock);
+    }
+
+    ServerErrorAlerter(String webhookUrl, String environment, String issueRepository,
+                       DiscordWebhookSender sender, Executor executor, Clock clock) {
         this.webhookUrl = webhookUrl == null ? "" : webhookUrl.trim();
         this.environment = environment;
+        this.issueRepository = issueRepository == null ? "" : issueRepository.trim();
         this.sender = sender;
         this.executor = executor;
         this.clock = clock;
@@ -114,6 +123,11 @@ public class ServerErrorAlerter {
         }
         if (!fingerprint.appFrames().isEmpty()) {
             description.append("\n```\n").append(String.join("\n", fingerprint.appFrames())).append("\n```");
+        }
+        if (!issueRepository.isEmpty()) {
+            description.append("\n[📝 GitHub 이슈 만들기](")
+                    .append(GitHubIssueLink.build(issueRepository, event, fingerprint, environment, occurredAt))
+                    .append(')');
         }
 
         List<Map<String, Object>> fields = new ArrayList<>();

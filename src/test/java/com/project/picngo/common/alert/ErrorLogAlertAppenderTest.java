@@ -37,7 +37,8 @@ class ErrorLogAlertAppenderTest {
         event.setMDCPropertyMap(Map.of(
                 AlertMdc.ALERT_KEY, "IMAGE_UPLOAD_FAILED",
                 AlertMdc.HTTP_METHOD, "PATCH",
-                AlertMdc.HTTP_PATH, "/courses/12"));
+                AlertMdc.HTTP_PATH, "/courses/12",
+                AlertMdc.HTTP_ROUTE, "/courses/{courseId}"));
         ArgumentCaptor<ErrorLogEvent> captor = ArgumentCaptor.forClass(ErrorLogEvent.class);
 
         appender.doAppend(started(appender, event));
@@ -50,6 +51,7 @@ class ErrorLogAlertAppenderTest {
         assertThat(forwarded.alertKey()).isEqualTo("IMAGE_UPLOAD_FAILED");
         assertThat(forwarded.httpMethod()).isEqualTo("PATCH");
         assertThat(forwarded.httpPath()).isEqualTo("/courses/12");
+        assertThat(forwarded.httpRoute()).isEqualTo("/courses/{courseId}");
     }
 
     @Test
