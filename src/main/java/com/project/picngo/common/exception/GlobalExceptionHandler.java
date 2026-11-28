@@ -19,32 +19,20 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 
-import com.project.picngo.common.alert.ServerErrorAlerter;
+import com.project.picngo.common.alert.AlertMdc;
 import com.project.picngo.common.exception.code.CommonErrorCode;
 import com.project.picngo.common.exception.code.CourseErrorCode;
 
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.MDC;
 
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    // 처리되지 않은 500 에러를 디스코드로 알린다. 단위 테스트처럼 직접 생성하면 null이라 알림을 건너뛴다.
-    private final ServerErrorAlerter serverErrorAlerter;
-
-    public GlobalExceptionHandler() {
-        this(null);
-    }
-
-    @Autowired
-    public GlobalExceptionHandler(ServerErrorAlerter serverErrorAlerter) {
-        this.serverErrorAlerter = serverErrorAlerter;
-    }
-
     @ExceptionHandler(CustomException.class)
-    public ResponseEntity<ErrorResponse> handleCustomException(CustomException e) {
+    public ResponseEntity<ErrorResponse> handleCustomException(CustomException e, HttpServletRequest request) {
         BaseErrorCode errorCode = e.getErrorCode();
 
         // CustomException에는 스택트레이스를 남기지 않는다.
@@ -57,8 +45,11 @@ public class GlobalExceptionHandler {
         // 심각도는 상태코드로 구분한다. 5xx는 서버 문제이므로 ERROR,
         // 4xx는 정상적인 클라이언트 오류라 WARN이다.
         // 예상 못 한 예외(NPE 등)의 스택은 아래 handleException이 그대로 남긴다.
+        //
+        // 5xx ERROR 로그는 디스코드 알림으로 간다. 문구가 모든 에러 코드에서 같아서,
+        // 에러 코드를 묶음 키로 함께 넘겨 IMAGE_UPLOAD_FAILED·WEATHER_API_ERROR 등이 따로 묶이게 한다.
         if (errorCode.getStatus().is5xxServerError()) {
-            log.error("CustomException: {}", e.getMessage());
+            logWithRequest(request, errorCode.name(), () -> log.error("CustomException: {}", e.getMessage()));
         } else {
             log.warn("CustomException: {}", e.getMessage());
         }
@@ -204,16 +195,34 @@ public class GlobalExceptionHandler {
                 .body(ErrorResponse.of(CommonErrorCode.ENDPOINT_NOT_FOUND));
     }
 
-    // 예상하지 못한 예외(NPE, 쿼리 오류 등)만 디스코드로 알린다.
-    // 의도해서 던지는 CustomException(5xx 포함)은 원인을 이미 알고 있어 제외하고, 건수는 Grafana가 센다.
+    // 예상하지 못한 예외(NPE, 쿼리 오류 등). ERROR 로그가 디스코드 알림으로 간다.
+    // 예외 종류와 코드 위치로 묶이므로 묶음 키는 넘기지 않는다.
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleException(Exception e, HttpServletRequest request) {
-        log.error("Exception: {}", e.getMessage(), e);
-        if (serverErrorAlerter != null) {
-            serverErrorAlerter.alert(e, request.getMethod(), request.getRequestURI());
-        }
+        logWithRequest(request, null, () -> log.error("Exception: {}", e.getMessage(), e));
         return ResponseEntity
                 .status(CommonErrorCode.INTERNAL_SERVER_ERROR.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.INTERNAL_SERVER_ERROR));
+    }
+
+    // 디스코드 알림(ErrorLogAlertAppender)이 요청 경로와 묶음 키를 메시지에 쓸 수 있도록,
+    // 로그를 찍는 동안만 MDC에 넣어둔다. 단위 테스트처럼 요청이 없으면 그냥 찍는다.
+    private static void logWithRequest(HttpServletRequest request, String alertKey, Runnable logging) {
+        if (request == null) {
+            logging.run();
+            return;
+        }
+        try {
+            MDC.put(AlertMdc.HTTP_METHOD, request.getMethod());
+            MDC.put(AlertMdc.HTTP_PATH, request.getRequestURI());
+            if (alertKey != null) {
+                MDC.put(AlertMdc.ALERT_KEY, alertKey);
+            }
+            logging.run();
+        } finally {
+            MDC.remove(AlertMdc.HTTP_METHOD);
+            MDC.remove(AlertMdc.HTTP_PATH);
+            MDC.remove(AlertMdc.ALERT_KEY);
+        }
     }
 }

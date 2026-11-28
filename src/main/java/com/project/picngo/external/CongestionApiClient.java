@@ -77,7 +77,7 @@ public class CongestionApiClient {
 
             return parseAndValidateResponse(rawResponse, "tatsCnctrRatedList (areaCd=" + areaCd + ", signguCd=" + signguCd + ", spotName=" + spotName + ")");
         } catch (WebClientResponseException e) {
-            log.error("[CongestionApiClient] tatsCnctrRatedList HTTP 오류 (areaCd={}, signguCd={}, spot={}): {} - {}",
+            log.warn("[CongestionApiClient] tatsCnctrRatedList HTTP 오류 (areaCd={}, signguCd={}, spot={}): {} - {}",
                     areaCd, signguCd, spotName, e.getStatusCode(), e.getResponseBodyAsString());
             return new CongestionApiResponse(new CongestionApiResponse.Response(
                     new CongestionApiResponse.Header(String.valueOf(e.getStatusCode().value()), e.getMessage()),
@@ -125,7 +125,7 @@ public class CongestionApiClient {
             }
             return response;
         } catch (Exception e) {
-            log.error("[CongestionApiClient] {} JSON 파싱 실패: {} (raw: {})", context, e.getMessage(), rawResponse);
+            log.warn("[CongestionApiClient] {} JSON 파싱 실패: {} (raw: {})", context, e.getMessage(), rawResponse);
             return new CongestionApiResponse(new CongestionApiResponse.Response(
                     new CongestionApiResponse.Header("PARSE_ERROR", e.getMessage()),
                     new CongestionApiResponse.Body(new CongestionApiResponse.Items(Collections.emptyList()), 0, 0, 0)

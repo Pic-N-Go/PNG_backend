@@ -68,7 +68,7 @@ public class PhotoAwardSyncStatusManager {
         this.lastError = errorMessage;
         this.statusMessage = "공모전 동기화 실패: " + errorMessage;
         this.isRunning.set(false);
-        log.error("[PhotoAwardSyncLock] 공모전 동기화 실패 및 락 해제: job={}, error={}", currentJob, errorMessage);
+        log.warn("[PhotoAwardSyncLock] 공모전 동기화 실패 및 락 해제: job={}, error={}", currentJob, errorMessage);
     }
 
     public void releaseLock() {

@@ -31,7 +31,7 @@ public class TourApiSyncProducer {
             log.info("[TourApiSyncProducer] 지역 동기화 메시지 큐 발행 완료: areaCode={}, adminId={}", areaCode, adminId);
         } catch (Exception e) {
             syncStatusManager.markFailed(e.getMessage());
-            log.error("[TourApiSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
+            log.warn("[TourApiSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
             throw e;
         }
     }
@@ -48,7 +48,7 @@ public class TourApiSyncProducer {
             log.info("[TourApiSyncProducer] 전국 전체 동기화 메시지 큐 발행 완료: adminId={}", adminId);
         } catch (Exception e) {
             syncStatusManager.markFailed(e.getMessage());
-            log.error("[TourApiSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
+            log.warn("[TourApiSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
             throw e;
         }
     }
@@ -66,7 +66,7 @@ public class TourApiSyncProducer {
             log.info("[TourApiSyncProducer] 샘플 동기화 메시지 큐 발행 완료: countPerType={}, adminId={}", countPerType, adminId);
         } catch (Exception e) {
             syncStatusManager.markFailed(e.getMessage());
-            log.error("[TourApiSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
+            log.warn("[TourApiSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
             throw e;
         }
     }

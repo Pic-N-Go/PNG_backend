@@ -32,7 +32,7 @@ public class PhotoAwardSyncProducer {
             log.info("[PhotoAwardSyncProducer] 지역 공모전 동기화 큐 메시지 발행 완료: lDongRegnCd={}, adminId={}", lDongRegnCd, adminId);
         } catch (Exception e) {
             syncStatusManager.releaseLock();
-            log.error("[PhotoAwardSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
+            log.warn("[PhotoAwardSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
             throw e;
         }
     }
@@ -49,7 +49,7 @@ public class PhotoAwardSyncProducer {
             log.info("[PhotoAwardSyncProducer] 전국 공모전 전체 동기화 큐 메시지 발행 완료: adminId={}", adminId);
         } catch (Exception e) {
             syncStatusManager.releaseLock();
-            log.error("[PhotoAwardSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
+            log.warn("[PhotoAwardSyncProducer] 큐 메시지 발행 실패: {}", e.getMessage());
             throw e;
         }
     }
