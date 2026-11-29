@@ -15,6 +15,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import java.sql.SQLException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -53,7 +54,7 @@ public class GlobalExceptionHandler {
         if (errorCode.getStatus().is5xxServerError()) {
             logWithRequest(request, errorCode.name(), () -> log.error("CustomException: {}", e.getMessage()));
         } else {
-            log.warn("CustomException: {}", e.getMessage());
+            log.warn("CustomException: {} [{}]", e.getMessage(), requestLine(request));
         }
 
         return ResponseEntity
@@ -62,11 +63,12 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<ErrorResponse> handleMethodArgumentNotValidException(MethodArgumentNotValidException e) {
+    public ResponseEntity<ErrorResponse> handleMethodArgumentNotValidException(MethodArgumentNotValidException e, HttpServletRequest request) {
         log.warn(
-                "요청 값 검증 실패: object={}, errorCount={}",
+                "요청 값 검증 실패: object={}, errorCount={} [{}]",
                 e.getBindingResult().getObjectName(),
-                e.getBindingResult().getErrorCount()
+                e.getBindingResult().getErrorCount(),
+                requestLine(request)
         );
 
         String errorMessage = e.getBindingResult().getAllErrors().stream()
@@ -80,8 +82,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ErrorResponse> handleHttpMessageNotReadable(HttpMessageNotReadableException e) {
-        log.warn("HttpMessageNotReadableException: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleHttpMessageNotReadable(HttpMessageNotReadableException e, HttpServletRequest request) {
+        log.warn("HttpMessageNotReadableException: {} [{}]", e.getMessage(), requestLine(request));
         String detail = (e.getCause() instanceof InvalidFormatException ife)
                 ? "허용되지 않는 값: " + ife.getValue()
                 : CommonErrorCode.INVALID_INPUT_VALUE.getMessage();
@@ -91,8 +93,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<ErrorResponse> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
-        log.warn("MethodArgumentTypeMismatchException: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleTypeMismatch(MethodArgumentTypeMismatchException e, HttpServletRequest request) {
+        log.warn("MethodArgumentTypeMismatchException: {} [{}]", e.getMessage(), requestLine(request));
         String detail = "잘못된 파라미터 형식: " + e.getName();
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
@@ -100,8 +102,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
-    public ResponseEntity<ErrorResponse> handleMissingRequestParameter(MissingServletRequestParameterException e) {
-        log.warn("MissingServletRequestParameterException: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleMissingRequestParameter(MissingServletRequestParameterException e, HttpServletRequest request) {
+        log.warn("MissingServletRequestParameterException: {} [{}]", e.getMessage(), requestLine(request));
         String detail = "필수 파라미터 누락: " + e.getParameterName();
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
@@ -110,8 +112,8 @@ public class GlobalExceptionHandler {
 
     // multipart 파트 이름이 틀리거나 빠지면 아래 Exception 핸들러에 걸려 500이 된다. 클라이언트 오류라 400으로 내린다.
     @ExceptionHandler(MissingServletRequestPartException.class)
-    public ResponseEntity<ErrorResponse> handleMissingRequestPart(MissingServletRequestPartException e) {
-        log.warn("MissingServletRequestPartException: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleMissingRequestPart(MissingServletRequestPartException e, HttpServletRequest request) {
+        log.warn("MissingServletRequestPartException: {} [{}]", e.getMessage(), requestLine(request));
         String detail = "필수 파트 누락: " + e.getRequestPartName();
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
@@ -120,16 +122,16 @@ public class GlobalExceptionHandler {
 
     // 업로드 용량 초과도 클라이언트 오류다. 전역 Exception 핸들러에 걸리면 500이 된다.
     @ExceptionHandler(MaxUploadSizeExceededException.class)
-    public ResponseEntity<ErrorResponse> handleMaxUploadSize(MaxUploadSizeExceededException e) {
-        log.warn("MaxUploadSizeExceededException: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleMaxUploadSize(MaxUploadSizeExceededException e, HttpServletRequest request) {
+        log.warn("MaxUploadSizeExceededException: {} [{}]", e.getMessage(), requestLine(request));
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.INVALID_INPUT_VALUE, "업로드 용량이 허용 범위를 초과했습니다."));
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
-    public ResponseEntity<ErrorResponse> handleMediaType(HttpMediaTypeNotSupportedException e) {
-        log.warn("HttpMediaTypeNotSupportedException: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleMediaType(HttpMediaTypeNotSupportedException e, HttpServletRequest request) {
+        log.warn("HttpMediaTypeNotSupportedException: {} [{}]", e.getMessage(), requestLine(request));
         return ResponseEntity
                 .status(CommonErrorCode.UNSUPPORTED_MEDIA_TYPE.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.UNSUPPORTED_MEDIA_TYPE));
@@ -158,7 +160,7 @@ public class GlobalExceptionHandler {
 
         // 메시지는 찍지 않는다 — MySQL 1062 메시지에는 충돌한 값이 그대로 들어 있어
         // (Duplicate entry 'a@b.com' for key ...) 이메일 같은 개인정보가 로그에 남는다.
-        log.warn("DataIntegrityViolationException(duplicate): errorCode={}", MYSQL_DUPLICATE_ENTRY);
+        log.warn("DataIntegrityViolationException(duplicate): errorCode={} [{}]", MYSQL_DUPLICATE_ENTRY, requestLine(request));
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.INVALID_INPUT_VALUE, "이미 사용 중인 값입니다. 다시 시도해 주세요."));
@@ -175,8 +177,8 @@ public class GlobalExceptionHandler {
      * 연타하면 짧은 시간에 반복해서 발생할 수 있어 로그만 비대해진다.
      */
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
-    public ResponseEntity<ErrorResponse> handleOptimisticLock(ObjectOptimisticLockingFailureException e) {
-        log.warn("낙관적 락 충돌 - 동시 저장으로 요청을 거부했다: {}", e.getMessage());
+    public ResponseEntity<ErrorResponse> handleOptimisticLock(ObjectOptimisticLockingFailureException e, HttpServletRequest request) {
+        log.warn("낙관적 락 충돌 - 동시 저장으로 요청을 거부했다: {} [{}]", e.getMessage(), requestLine(request));
         return ResponseEntity
                 .status(CourseErrorCode.COURSE_MODIFIED_CONCURRENTLY.getStatus())
                 .body(ErrorResponse.of(CourseErrorCode.COURSE_MODIFIED_CONCURRENTLY));
@@ -190,8 +192,8 @@ public class GlobalExceptionHandler {
      * 스택트레이스는 남기지 않는다 - 스캐너·크롤러가 없는 경로를 계속 두드리면 로그만 비대해진다.
      */
     @ExceptionHandler(NoResourceFoundException.class)
-    public ResponseEntity<ErrorResponse> handleNoResourceFound(NoResourceFoundException e) {
-        log.warn("NoResourceFoundException: {}", e.getResourcePath());
+    public ResponseEntity<ErrorResponse> handleNoResourceFound(NoResourceFoundException e, HttpServletRequest request) {
+        log.warn("NoResourceFoundException: [{}]", requestLine(request));
         return ResponseEntity
                 .status(CommonErrorCode.ENDPOINT_NOT_FOUND.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.ENDPOINT_NOT_FOUND));
@@ -204,11 +206,22 @@ public class GlobalExceptionHandler {
      * 스택트레이스는 남기지 않는다 - 404와 같은 이유다.
      */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
-    public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
-        log.warn("HttpRequestMethodNotSupportedException: method={}", e.getMethod());
+    public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException e, HttpServletRequest request) {
+        log.warn("HttpRequestMethodNotSupportedException: 지원 메서드={} [{}]", e.getSupportedHttpMethods(), requestLine(request));
         return ResponseEntity
                 .status(CommonErrorCode.METHOD_NOT_ALLOWED.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.METHOD_NOT_ALLOWED));
+    }
+
+    /**
+     * 응답을 쓰는 도중 클라이언트가 연결을 끊은 경우(모니터링 수집기의 타임아웃 등).
+     * 서버 장애가 아니므로 ERROR 알림으로 올리지 않는다.
+     *
+     * <p>연결이 이미 끊겨 응답 본문을 쓸 수 없으므로 아무것도 반환하지 않는다.
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientDisconnected(AsyncRequestNotUsableException e, HttpServletRequest request) {
+        log.warn("클라이언트 연결 끊김으로 응답을 쓰지 못했다: {} [{}]", e.getClass().getSimpleName(), requestLine(request));
     }
 
     // 예상하지 못한 예외(NPE, 쿼리 오류 등). ERROR 로그가 디스코드 알림으로 간다.
@@ -219,6 +232,13 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(CommonErrorCode.INTERNAL_SERVER_ERROR.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.INTERNAL_SERVER_ERROR));
+    }
+
+    // 4xx WARN 로그에 붙이는 "메서드 경로". 어느 API에서 났는지 모르면 원인을 찾을 수 없다
+    // (예: 지워진 주소를 옛 앱이 불러 405가 났는데 경로가 없어 추적이 늦었다).
+    // 쿼리 문자열은 넣지 않는다 - 토큰 같은 값이 섞일 수 있다.
+    static String requestLine(HttpServletRequest request) {
+        return request == null ? "-" : request.getMethod() + " " + request.getRequestURI();
     }
 
     // 디스코드 알림(ErrorLogAlertAppender)이 요청 경로와 묶음 키를 메시지에 쓸 수 있도록,

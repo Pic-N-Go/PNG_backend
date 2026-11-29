@@ -26,7 +26,7 @@ class OptimisticLockResponseTest {
     @DisplayName("동시 저장 충돌은 409와 안내 메시지로 응답한다")
     void optimisticLockFailureBecomesConflict() {
         ResponseEntity<ErrorResponse> response = handler.handleOptimisticLock(
-                new ObjectOptimisticLockingFailureException("Course", 1L));
+                new ObjectOptimisticLockingFailureException("Course", 1L), null);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 
