@@ -92,7 +92,8 @@ class CommunityNotificationTest {
                 spotRepository,
                 exifExtractor,
                 imageStorageService,
-                notificationService
+                notificationService,
+                new org.springframework.transaction.support.TransactionTemplate(new PostServiceTest.NoOpTransactionManager())
         );
 
         postCommentService = new PostCommentService(

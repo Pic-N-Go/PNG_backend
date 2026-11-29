@@ -31,12 +31,19 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -50,6 +57,13 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class PostServiceTest {
 
+    static class NoOpTransactionManager extends AbstractPlatformTransactionManager {
+        @Override protected Object doGetTransaction() { return new Object(); }
+        @Override protected void doBegin(Object transaction, TransactionDefinition definition) { }
+        @Override protected void doCommit(DefaultTransactionStatus status) { }
+        @Override protected void doRollback(DefaultTransactionStatus status) { }
+    }
+
     @Mock PostRepository postRepository;
     @Mock PostImageRepository imageRepository;
     @Mock PostLikeRepository likeRepository;
@@ -62,6 +76,9 @@ class PostServiceTest {
     @Mock ExifExtractor exifExtractor;
     @Mock ImageStorageService imageStorageService;
     @Mock NotificationService notificationService;
+    // 실제 트랜잭션 템플릿에 아무것도 안 하는 트랜잭션 관리자를 붙인다. 콜백 안에서는 "트랜잭션 중"으로 보이고,
+    // 커밋 뒤 작업(afterCommit)도 실제처럼 돈다.
+    @Spy TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
     @InjectMocks PostService service;
 
@@ -267,6 +284,7 @@ class PostServiceTest {
         MultipartFile newImage = imageFile();
         PhotoExifInfo exif = mock(PhotoExifInfo.class);
 
+        when(postRepository.findImageUploadTarget(1L)).thenReturn(Optional.of(uploadTarget(9L)));
         when(postRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(post));
         when(post.getAuthor()).thenReturn(author);
         when(author.getId()).thenReturn(9L);
@@ -370,21 +388,9 @@ class PostServiceTest {
     @Test
     @DisplayName("게시글 수정 결과 이미지가 5장을 초과하면 거부한다")
     void updatePostRejectsMoreThanFiveFinalImages() {
-        Post post = mock(Post.class);
-        User author = mock(User.class);
-        List<PostImage> existingImages = List.of(
-                mock(PostImage.class),
-                mock(PostImage.class),
-                mock(PostImage.class),
-                mock(PostImage.class),
-                mock(PostImage.class)
-        );
-
-        when(postRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(post));
-        when(post.getAuthor()).thenReturn(author);
-        when(author.getId()).thenReturn(9L);
-        when(imageRepository.findByPostIdOrderByPostOrderAsc(1L))
-                .thenReturn(existingImages);
+        // 기존 사진 5장 + 새 사진 1장
+        when(postRepository.findImageUploadTarget(1L)).thenReturn(Optional.of(uploadTarget(9L)));
+        when(imageRepository.countByPostId(1L)).thenReturn(5L);
 
         CustomException exception = assertThrows(
                 CustomException.class,
@@ -529,7 +535,6 @@ class PostServiceTest {
         MultipartFile first = imageFile();
         MultipartFile second = imageFile();
         when(userRepository.findById(2L)).thenReturn(Optional.of(mock(User.class)));
-        when(postRepository.save(any(Post.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(exifExtractor.extract(any(), any(), any())).thenReturn(mock(PhotoExifInfo.class));
         when(imageStorageService.upload(first, "community/2"))
                 .thenReturn(new ImageUploadResult("first-key", "first-url"));
@@ -542,6 +547,8 @@ class PostServiceTest {
         );
 
         verify(imageStorageService).delete("first-key");
+        // 업로드가 끝나기 전에는 글을 저장하지 않는다.
+        verify(postRepository, never()).save(any());
     }
 
     @Test
@@ -757,6 +764,99 @@ class PostServiceTest {
                 ExifConsentStatus.DECLINED,
                 ExifConsentStatus.DECLINED
         );
+    }
+
+    @Test
+    @DisplayName("게시글 작성: 사진 업로드는 트랜잭션 밖에서, 글 저장은 트랜잭션 안에서 한다")
+    void createPostUploadsOutsideTransaction() {
+        MultipartFile image = imageFile();
+        List<Boolean> txDuringUpload = new ArrayList<>();
+        List<Boolean> txDuringSave = new ArrayList<>();
+        when(userRepository.findById(2L)).thenReturn(Optional.of(mock(User.class)));
+        when(exifExtractor.extract(any(), any(), any())).thenReturn(mock(PhotoExifInfo.class));
+        when(imageStorageService.upload(image, "community/2")).thenAnswer(invocation -> {
+            txDuringUpload.add(TransactionSynchronizationManager.isActualTransactionActive());
+            return new ImageUploadResult("key", "url");
+        });
+        when(postRepository.save(any(Post.class))).thenAnswer(invocation -> {
+            txDuringSave.add(TransactionSynchronizationManager.isActualTransactionActive());
+            return invocation.getArgument(0);
+        });
+        when(imageRepository.save(any(PostImage.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(imageRepository.findByPostIdOrderByPostOrderAsc(null)).thenReturn(List.of());
+
+        service.createPost(2L, request(), List.of(image));
+
+        assertEquals(List.of(false), txDuringUpload);
+        assertEquals(List.of(true), txDuringSave);
+    }
+
+    @Test
+    @DisplayName("게시글 수정: 글 잠금(SELECT FOR UPDATE)은 사진 업로드가 끝난 뒤 트랜잭션 안에서 건다")
+    void updatePostLocksAfterUpload() {
+        Post post = mock(Post.class);
+        User author = mock(User.class);
+        MultipartFile newImage = imageFile();
+        List<String> order = new ArrayList<>();
+        when(postRepository.findImageUploadTarget(1L)).thenReturn(Optional.of(uploadTarget(9L)));
+        when(exifExtractor.extract(any(), any(), any())).thenReturn(mock(PhotoExifInfo.class));
+        when(imageStorageService.upload(newImage, "community/9")).thenAnswer(invocation -> {
+            order.add("upload tx=" + TransactionSynchronizationManager.isActualTransactionActive());
+            return new ImageUploadResult("community/9/new.jpg", "url");
+        });
+        when(postRepository.findByIdForUpdate(1L)).thenAnswer(invocation -> {
+            order.add("lock tx=" + TransactionSynchronizationManager.isActualTransactionActive());
+            return Optional.of(post);
+        });
+        when(post.getAuthor()).thenReturn(author);
+        when(author.getId()).thenReturn(9L);
+        when(post.getId()).thenReturn(1L);
+        when(post.getTags()).thenReturn(List.of());
+        when(imageRepository.findByPostIdOrderByPostOrderAsc(1L)).thenReturn(List.of());
+        when(imageRepository.save(any(PostImage.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.updatePost(1L, 9L, emptyUpdateRequest(List.of()), List.of(newImage));
+
+        assertEquals(List.of("upload tx=false", "lock tx=true"), order);
+    }
+
+    @Test
+    @DisplayName("게시글 수정: 작성자가 아니면 새 사진을 올리기 전에 거절한다")
+    void updatePostRejectsForeignAuthorBeforeUpload() {
+        when(postRepository.findImageUploadTarget(1L)).thenReturn(Optional.of(uploadTarget(2L)));
+
+        CustomException exception = assertThrows(
+                CustomException.class,
+                () -> service.updatePost(1L, 9L, emptyUpdateRequest(null), List.of(imageFile()))
+        );
+
+        assertEquals(CommunityErrorCode.POST_FORBIDDEN, exception.getErrorCode());
+        verifyNoInteractions(imageStorageService);
+        verify(postRepository, never()).findByIdForUpdate(any());
+    }
+
+    @Test
+    @DisplayName("게시글 수정: 사진을 올린 뒤 저장 단계에서 실패하면 새로 올린 사진을 지운다")
+    void updatePostDeletesUploadedImagesWhenSaveFails() {
+        MultipartFile newImage = imageFile();
+        when(postRepository.findImageUploadTarget(1L)).thenReturn(Optional.of(uploadTarget(9L)));
+        when(exifExtractor.extract(any(), any(), any())).thenReturn(mock(PhotoExifInfo.class));
+        when(imageStorageService.upload(newImage, "community/9"))
+                .thenReturn(new ImageUploadResult("community/9/new.jpg", "url"));
+        // 업로드하는 사이 글이 지워졌다.
+        when(postRepository.findByIdForUpdate(1L)).thenReturn(Optional.empty());
+
+        CustomException exception = assertThrows(
+                CustomException.class,
+                () -> service.updatePost(1L, 9L, emptyUpdateRequest(List.of()), List.of(newImage))
+        );
+
+        assertEquals(CommunityErrorCode.POST_NOT_FOUND, exception.getErrorCode());
+        verify(imageStorageService).delete("community/9/new.jpg");
+    }
+
+    private static PostImageUploadTarget uploadTarget(Long authorId) {
+        return new PostImageUploadTarget(authorId, ExifConsentStatus.DECLINED, ExifConsentStatus.DECLINED);
     }
 
     private PostUpdateRequest emptyUpdateRequest(List<Long> retainedImageIds) {

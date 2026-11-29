@@ -19,6 +19,13 @@ public interface PostRepository extends JpaRepository<Post, Long> {
     java.util.Optional<Post> findByIdForUpdate(@Param("postId") Long postId);
 
     /**
+     * 글 수정에서 사진을 올리기 전에 확인할 값만 읽는다. 엔티티를 읽지 않으므로 영속성 컨텍스트에 남지 않는다.
+     */
+    @Query("select new com.project.picngo.community.repository.PostImageUploadTarget("
+            + "p.author.id, p.technicalExifConsent, p.locationExifConsent) from Post p where p.id = :postId")
+    java.util.Optional<PostImageUploadTarget> findImageUploadTarget(@Param("postId") Long postId);
+
+    /**
      * viewerId는 "지금 보고 있는 사람"이다. 차단한 사용자의 글을 빼는 데만 쓴다(가이드라인 1.2).
      * authorId(특정 작성자의 글만 보기)와는 다른 값이라 따로 받는다.
      *

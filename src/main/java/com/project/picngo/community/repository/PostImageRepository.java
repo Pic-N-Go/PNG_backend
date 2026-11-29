@@ -9,6 +9,8 @@ import org.springframework.data.repository.query.Param;
 import java.util.List;
 
 public interface PostImageRepository extends JpaRepository<PostImage, Long> {
+
+    long countByPostId(Long postId);
     List<PostImage> findByPostIdOrderByPostOrderAsc(Long postId);
 
     @Query("""
