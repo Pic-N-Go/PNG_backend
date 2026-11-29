@@ -12,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.project.picngo.support.NoOpTransactionManager;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -46,6 +49,9 @@ class ProfileImageTest {
     @Mock PasswordEncoder passwordEncoder;
     @Mock ImageStorageService imageStorageService;
     @Mock com.project.picngo.notification.service.NotificationService notificationService;
+
+    // 콜백을 실제로 실행하는 트랜잭션 템플릿. 콜백 안에서는 "트랜잭션 중"으로 보인다.
+    @Spy TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
     @InjectMocks UserService service;
 

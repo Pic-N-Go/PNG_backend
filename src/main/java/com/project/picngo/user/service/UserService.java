@@ -30,9 +30,11 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -62,6 +64,7 @@ public class UserService {
 	private final ImageStorageService imageStorageService;
 	private final RefreshTokenService refreshTokenService;
 	private final NotificationService notificationService;
+	private final TransactionTemplate transactionTemplate;
 
 	/**
 	 * 프로필 사진은 S3 objectKey로 저장돼 있어 그대로는 열리지 않는다 — 응답에 담기 전에
@@ -315,20 +318,31 @@ public class UserService {
 	/**
 	 * 프로필 사진 교체. 게시글·리뷰 사진과 같은 저장소를 쓰고(ImageStorageService), DB에는
 	 * objectKey만 담는다 — presigned URL은 만료되므로 저장하면 안 된다.
+	 *
+	 * <p>사진 업로드(S3)는 트랜잭션 밖에서 하고, 사용자 정보 저장만 짧은 트랜잭션으로 묶는다.
+	 * 업로드가 느려도 DB 커넥션을 쥐고 기다리지 않게 하기 위해서다. 사용자는 업로드가 끝난 뒤 저장 단계에서 읽는다.
+	 * 미리 읽어 두면 OSIV 때문에 저장 단계에서 업로드 전의 값을 그대로 쓰게 되고, 그 사이 바뀐 다른 정보를 덮어쓸 수 있다.
+	 * 저장이 실패하면 올린 사진을 지운다.
 	 */
-	@Transactional
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	public UserResponse updateProfileImage(Long userId, MultipartFile image) {
-		User user = getById(userId);
-		String previousKey = user.getProfileImageUrl();
-
 		ImageUploadResult uploaded = imageStorageService.upload(image, "profile/" + userId);
-		user.updateProfileImage(uploaded.key());
+		try {
+			return transactionTemplate.execute(status -> {
+				User user = getById(userId);
+				String previousKey = user.getProfileImageUrl();
+				user.updateProfileImage(uploaded.key());
 
-		// 새 사진이 올라간 뒤에 지운다 — 먼저 지우면 업로드가 실패했을 때 사진 없는 계정이 된다.
-		// 소셜 사진은 다른 칸에 있어 여기서 지워지지 않는다.
-		deleteAfterCommit(previousKey);
+				// 새 사진이 올라간 뒤에 지운다 — 먼저 지우면 업로드가 실패했을 때 사진 없는 계정이 된다.
+				// 소셜 사진은 다른 칸에 있어 여기서 지워지지 않는다.
+				deleteAfterCommit(previousKey);
 
-		return UserResponse.from(user, uploaded.url());
+				return UserResponse.from(user, uploaded.url());
+			});
+		} catch (RuntimeException e) {
+			deletePreviousImage(uploaded.key());
+			throw e;
+		}
 	}
 
 	/**
