@@ -13,6 +13,7 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 import org.springframework.dao.DataIntegrityViolationException;
 
 import java.sql.SQLException;
+import java.util.Set;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
@@ -27,8 +28,6 @@ import com.project.picngo.common.exception.code.CourseErrorCode;
 
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.slf4j.MDC;
-import org.springframework.web.servlet.HandlerMapping;
 
 @Slf4j
 @RestControllerAdvice
@@ -54,7 +53,8 @@ public class GlobalExceptionHandler {
         if (errorCode.getStatus().is5xxServerError()) {
             logWithRequest(request, errorCode.name(), () -> log.error("CustomException: {}", e.getMessage()));
         } else {
-            log.warn("CustomException: {} [{}]", e.getMessage(), requestLine(request));
+            warnClientError(request, countsTowardSurge(errorCode) ? errorCode.name() : null,
+                    () -> log.warn("CustomException: {} [{}]", e.getMessage(), requestLine(request)));
         }
 
         return ResponseEntity
@@ -64,12 +64,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ErrorResponse> handleMethodArgumentNotValidException(MethodArgumentNotValidException e, HttpServletRequest request) {
-        log.warn(
+        warnClientError(request, e.getClass().getSimpleName(), () -> log.warn(
                 "요청 값 검증 실패: object={}, errorCount={} [{}]",
                 e.getBindingResult().getObjectName(),
                 e.getBindingResult().getErrorCount(),
                 requestLine(request)
-        );
+        ));
 
         String errorMessage = e.getBindingResult().getAllErrors().stream()
                 .findFirst()
@@ -83,7 +83,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorResponse> handleHttpMessageNotReadable(HttpMessageNotReadableException e, HttpServletRequest request) {
-        log.warn("HttpMessageNotReadableException: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, e.getClass().getSimpleName(),
+                () -> log.warn("HttpMessageNotReadableException: {} [{}]", e.getMessage(), requestLine(request)));
         String detail = (e.getCause() instanceof InvalidFormatException ife)
                 ? "허용되지 않는 값: " + ife.getValue()
                 : CommonErrorCode.INVALID_INPUT_VALUE.getMessage();
@@ -94,7 +95,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<ErrorResponse> handleTypeMismatch(MethodArgumentTypeMismatchException e, HttpServletRequest request) {
-        log.warn("MethodArgumentTypeMismatchException: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, e.getClass().getSimpleName(),
+                () -> log.warn("MethodArgumentTypeMismatchException: {} [{}]", e.getMessage(), requestLine(request)));
         String detail = "잘못된 파라미터 형식: " + e.getName();
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
@@ -103,7 +105,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ErrorResponse> handleMissingRequestParameter(MissingServletRequestParameterException e, HttpServletRequest request) {
-        log.warn("MissingServletRequestParameterException: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, e.getClass().getSimpleName(),
+                () -> log.warn("MissingServletRequestParameterException: {} [{}]", e.getMessage(), requestLine(request)));
         String detail = "필수 파라미터 누락: " + e.getParameterName();
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
@@ -113,7 +116,8 @@ public class GlobalExceptionHandler {
     // multipart 파트 이름이 틀리거나 빠지면 아래 Exception 핸들러에 걸려 500이 된다. 클라이언트 오류라 400으로 내린다.
     @ExceptionHandler(MissingServletRequestPartException.class)
     public ResponseEntity<ErrorResponse> handleMissingRequestPart(MissingServletRequestPartException e, HttpServletRequest request) {
-        log.warn("MissingServletRequestPartException: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, e.getClass().getSimpleName(),
+                () -> log.warn("MissingServletRequestPartException: {} [{}]", e.getMessage(), requestLine(request)));
         String detail = "필수 파트 누락: " + e.getRequestPartName();
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
@@ -123,7 +127,8 @@ public class GlobalExceptionHandler {
     // 업로드 용량 초과도 클라이언트 오류다. 전역 Exception 핸들러에 걸리면 500이 된다.
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ErrorResponse> handleMaxUploadSize(MaxUploadSizeExceededException e, HttpServletRequest request) {
-        log.warn("MaxUploadSizeExceededException: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, e.getClass().getSimpleName(),
+                () -> log.warn("MaxUploadSizeExceededException: {} [{}]", e.getMessage(), requestLine(request)));
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.INVALID_INPUT_VALUE, "업로드 용량이 허용 범위를 초과했습니다."));
@@ -131,7 +136,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<ErrorResponse> handleMediaType(HttpMediaTypeNotSupportedException e, HttpServletRequest request) {
-        log.warn("HttpMediaTypeNotSupportedException: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, e.getClass().getSimpleName(),
+                () -> log.warn("HttpMediaTypeNotSupportedException: {} [{}]", e.getMessage(), requestLine(request)));
         return ResponseEntity
                 .status(CommonErrorCode.UNSUPPORTED_MEDIA_TYPE.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.UNSUPPORTED_MEDIA_TYPE));
@@ -160,7 +166,8 @@ public class GlobalExceptionHandler {
 
         // 메시지는 찍지 않는다 — MySQL 1062 메시지에는 충돌한 값이 그대로 들어 있어
         // (Duplicate entry 'a@b.com' for key ...) 이메일 같은 개인정보가 로그에 남는다.
-        log.warn("DataIntegrityViolationException(duplicate): errorCode={} [{}]", MYSQL_DUPLICATE_ENTRY, requestLine(request));
+        warnClientError(request, "DUPLICATE_ENTRY",
+                () -> log.warn("DataIntegrityViolationException(duplicate): errorCode={} [{}]", MYSQL_DUPLICATE_ENTRY, requestLine(request)));
         return ResponseEntity
                 .status(CommonErrorCode.INVALID_INPUT_VALUE.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.INVALID_INPUT_VALUE, "이미 사용 중인 값입니다. 다시 시도해 주세요."));
@@ -178,7 +185,8 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
     public ResponseEntity<ErrorResponse> handleOptimisticLock(ObjectOptimisticLockingFailureException e, HttpServletRequest request) {
-        log.warn("낙관적 락 충돌 - 동시 저장으로 요청을 거부했다: {} [{}]", e.getMessage(), requestLine(request));
+        warnClientError(request, CourseErrorCode.COURSE_MODIFIED_CONCURRENTLY.name(),
+                () -> log.warn("낙관적 락 충돌 - 동시 저장으로 요청을 거부했다: {} [{}]", e.getMessage(), requestLine(request)));
         return ResponseEntity
                 .status(CourseErrorCode.COURSE_MODIFIED_CONCURRENTLY.getStatus())
                 .body(ErrorResponse.of(CourseErrorCode.COURSE_MODIFIED_CONCURRENTLY));
@@ -207,7 +215,8 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException e, HttpServletRequest request) {
-        log.warn("HttpRequestMethodNotSupportedException: 지원 메서드={} [{}]", e.getSupportedHttpMethods(), requestLine(request));
+        warnClientError(request, CommonErrorCode.METHOD_NOT_ALLOWED.name(),
+                () -> log.warn("HttpRequestMethodNotSupportedException: 지원 메서드={} [{}]", e.getSupportedHttpMethods(), requestLine(request)));
         return ResponseEntity
                 .status(CommonErrorCode.METHOD_NOT_ALLOWED.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.METHOD_NOT_ALLOWED));
@@ -241,29 +250,42 @@ public class GlobalExceptionHandler {
         return request == null ? "-" : request.getMethod() + " " + request.getRequestURI();
     }
 
-    // 디스코드 알림(ErrorLogAlertAppender)이 요청 경로와 묶음 키를 메시지에 쓸 수 있도록,
-    // 로그를 찍는 동안만 MDC에 넣어둔다. 단위 테스트처럼 요청이 없으면 그냥 찍는다.
+    // 디스코드 알림(ErrorLogAlertAppender)이 요청 경로와 묶음 키를 메시지에 쓸 수 있도록 MDC에 잠시 싣는다.
     private static void logWithRequest(HttpServletRequest request, String alertKey, Runnable logging) {
-        if (request == null) {
-            logging.run();
-            return;
+        AlertMdc.runWithRequest(request, alertKey, logging);
+    }
+
+    /*
+     * 4xx 경고와 경고 급증 알림
+     *
+     * 앱 전용 서비스라 요청은 거의 우리 앱이 보낸다. 그래서 4xx가 몰리면 앱이나 서버 쪽 문제일 가능성이 크다
+     * (예: 옛 관리자 앱이 지워진 API를 불러 405가 계속 났지만 알림이 없었다).
+     * 4xx 경고에 묶음 키(에러 코드 이름)를 실으면, 같은 키가 10분에 5번 쌓일 때 디스코드로 "경고 급증"이 간다.
+     * 정상적인 사용자 상황(비밀번호 틀림, 토큰 만료, 지워진 글 조회 등)은 키를 싣지 않아 세지 않는다.
+     */
+
+    // 세지 않는 4xx: 사용자의 정상적인 상황이라 몰려도 장애가 아니다.
+    private static final Set<String> NORMAL_CLIENT_ERRORS = Set.of(
+            "INVALID_LOGIN", "INVALID_CURRENT_PASSWORD",   // 비밀번호 틀림
+            "ACCOUNT_WITHDRAWN", "RESTORE_PERIOD_EXPIRED"  // 탈퇴 계정 로그인, 복구 기간 지남
+    );
+    // 401 중 세는 것: 토큰 위조·형식 오류(서버 키가 바뀌었거나 공격). 만료·로그인 필요는 정상이다.
+    private static final Set<String> SUSPICIOUS_UNAUTHORIZED = Set.of("ACCESS_TOKEN_INVALID", "APPLE_IDENTITY_TOKEN_INVALID");
+
+    /** 이 4xx를 경고 급증 집계에 넣을지. 404는 지워진 글 조회처럼 정상이거나 봇이 없는 주소를 찔러 보는 것이라 뺀다. */
+    static boolean countsTowardSurge(BaseErrorCode errorCode) {
+        int status = errorCode.getStatus().value();
+        if (status == 404) {
+            return false;
         }
-        try {
-            MDC.put(AlertMdc.HTTP_METHOD, request.getMethod());
-            MDC.put(AlertMdc.HTTP_PATH, request.getRequestURI());
-            // 경로 틀(/courses/{courseId})은 컨트롤러 매핑이 끝난 요청에만 있다. 공개 이슈에는 실제 경로 대신 이것을 쓴다.
-            if (request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String route) {
-                MDC.put(AlertMdc.HTTP_ROUTE, route);
-            }
-            if (alertKey != null) {
-                MDC.put(AlertMdc.ALERT_KEY, alertKey);
-            }
-            logging.run();
-        } finally {
-            MDC.remove(AlertMdc.HTTP_METHOD);
-            MDC.remove(AlertMdc.HTTP_PATH);
-            MDC.remove(AlertMdc.HTTP_ROUTE);
-            MDC.remove(AlertMdc.ALERT_KEY);
+        if (status == 401) {
+            return SUSPICIOUS_UNAUTHORIZED.contains(errorCode.name());
         }
+        return !NORMAL_CLIENT_ERRORS.contains(errorCode.name());
+    }
+
+    // 4xx 경고를 찍는다. groupKey가 있으면 경고 급증 집계에 들어가고, null이면 로그만 남는다.
+    private static void warnClientError(HttpServletRequest request, String groupKey, Runnable logging) {
+        AlertMdc.runWithRequest(request, groupKey, logging);
     }
 }
