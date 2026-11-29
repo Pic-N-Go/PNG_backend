@@ -45,6 +45,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
@@ -822,6 +823,9 @@ public class SpotService {
      * 한국관광공사 연관 관광지 정보(TarRlteTarService1)를 활용하여
      * 현재 스팟과 함께 방문하기 좋은 연관 명소 목록을 조회합니다.
      */
+    // 연관 관광지 API를 기다리는 동안 DB 커넥션을 쥐지 않도록 클래스의 readOnly 트랜잭션을 끈다.
+    // 앞뒤의 DB 조회는 저장소가 각자 짧은 트랜잭션으로 처리한다.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<RelatedSpotResponse> getRelatedSpots(Long spotId, int limit) {
         int targetLimit = Math.max(1, Math.min(limit, 20));
         String cacheKey = "spot:related:" + spotId + ":" + targetLimit;
