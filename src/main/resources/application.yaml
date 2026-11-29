@@ -76,6 +76,12 @@ spring:
         default_batch_fetch_size: 100
         jdbc:
           time_zone: Asia/Seoul
+        # OSIV(open-in-view)가 켜져 있으면 요청에서 한 번 쓴 DB 커넥션을 응답이 끝날 때까지 쥔다.
+        # 그 사이 외부 API를 기다리면 커넥션 10개가 금방 묶인다(외부 2초 지연·초당 10건에서
+        # DB만 쓰는 다른 API p50 9초). 트랜잭션이 끝나면 바로 반납하게 한다.
+        # OSIV는 그대로라 트랜잭션 밖 지연 로딩도 동작한다(그때 잠깐 커넥션을 다시 빌린다).
+        connection:
+          handling_mode: DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION
 
   data:
     redis:

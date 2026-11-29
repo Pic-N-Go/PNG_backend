@@ -13,6 +13,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -31,6 +32,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -68,11 +70,22 @@ class ExternalLatencyConnectionHoldTest {
     private static final int SECONDS = intEnv("LOAD_SECONDS", 20);
     private static final String LABEL = System.getenv().getOrDefault("LABEL", "run");
     private static final String OSIV = System.getenv().getOrDefault("OSIV", "true");
+    /** nearby: GET /spots/nearby (TourAPI) / related: GET /spots/{id}/related (연관 관광지 API) */
+    private static final String TARGET = System.getenv().getOrDefault("TARGET", "nearby");
     private static final int VICTIM_INTERVAL_MS = 200;
 
     private static final String EMPTY_TOUR_RESPONSE = """
             {"response":{"header":{"resultCode":"0000","resultMsg":"OK"},
              "body":{"items":"","numOfRows":0,"pageNo":1,"totalCount":0}}}""";
+
+    // 연관 관광지 응답. 항목이 있어야 외부 호출 뒤의 DB 조회(이름으로 스팟 매칭)까지 실제 흐름대로 돈다.
+    private static final String RELATED_RESPONSE = """
+            {"response":{"header":{"resultCode":"0000","resultMsg":"OK"},
+             "body":{"items":{"item":[
+               {"rlteTatsNm":"연관 명소 A","rlteRank":"1","rlteCtgryLclsNm":"관광지"},
+               {"rlteTatsNm":"연관 명소 B","rlteRank":"2","rlteCtgryLclsNm":"관광지"},
+               {"rlteTatsNm":"연관 명소 C","rlteRank":"3","rlteCtgryLclsNm":"관광지"}]},
+             "numOfRows":3,"pageNo":1,"totalCount":3}}}""";
 
     static HttpServer fakeTourApi;
     static final AtomicInteger externalCalls = new AtomicInteger();
@@ -88,7 +101,8 @@ class ExternalLatencyConnectionHoldTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            byte[] body = EMPTY_TOUR_RESPONSE.getBytes(StandardCharsets.UTF_8);
+            String json = exchange.getRequestURI().getPath().contains("searchKeyword1") ? RELATED_RESPONSE : EMPTY_TOUR_RESPONSE;
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
@@ -97,10 +111,21 @@ class ExternalLatencyConnectionHoldTest {
         fakeTourApi.start();
 
         registry.add("tour.api.base-url", () -> "http://127.0.0.1:" + fakeTourApi.getAddress().getPort());
+        registry.add("tar-rlte-tar.api.base-url", () -> "http://127.0.0.1:" + fakeTourApi.getAddress().getPort());
+        registry.add("tar-rlte-tar.api.key", () -> "measure-key"); // 키가 비면 클라이언트가 외부를 부르지 않는다
         // 운영 기본값과 같게 둔다(application.yaml에 따로 설정이 없다).
         registry.add("spring.datasource.hikari.maximum-pool-size", () -> "10");
         registry.add("spring.datasource.hikari.connection-timeout", () -> "30000");
         registry.add("spring.jpa.open-in-view", () -> OSIV);
+        // 실험용 추가 설정: EXTRA_PROPS="키=값;키=값"
+        for (String pair : System.getenv().getOrDefault("EXTRA_PROPS", "").split(";")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String key = pair.substring(0, eq).trim();
+                String value = pair.substring(eq + 1).trim();
+                registry.add(key, () -> value);
+            }
+        }
     }
 
     @AfterAll
@@ -111,6 +136,7 @@ class ExternalLatencyConnectionHoldTest {
     @LocalServerPort int port;
     @Autowired SpotRepository spotRepository;
     @Autowired DataSource dataSource;
+    @Autowired StringRedisTemplate redisTemplate;
 
     @Test
     void measure() throws Exception {
@@ -122,14 +148,35 @@ class ExternalLatencyConnectionHoldTest {
         HttpClient http = HttpClient.newBuilder()
                 .executor(Executors.newVirtualThreadPerTaskExecutor())
                 .connectTimeout(Duration.ofSeconds(5)).build();
-        URI nearby = URI.create("http://127.0.0.1:" + port + "/spots/nearby?lat=37.5796&lng=126.9770&radiusKm=5&limit=20");
+        // 부하 대상. related는 같은 스팟이면 Redis 캐시(24시간)가 걸려 외부를 안 부르므로
+        // 요청마다 다른 스팟을 쓰고, 시작 전에 캐시를 비운다.
+        List<URI> targets = new ArrayList<>();
+        if ("related".equals(TARGET)) {
+            Set<String> keys = redisTemplate.keys("spot:related:*");
+            if (keys != null && !keys.isEmpty()) {
+                redisTemplate.delete(keys);
+            }
+            for (int i = 0; i <= SECONDS * NEARBY_RPS + 1; i++) {
+                Spot s = spotRepository.save(Spot.builder()
+                        // 연관 관광지 클라이언트는 검색어를 인코딩하지 않고 주소에 넣는다. 공백이 있으면 주소를 못 만들고,
+                        // 한글은 그대로 나가 측정용 서버(JDK HttpServer)가 400으로 거절한다. 그래서 측정용 이름은 영문으로 둔다.
+                        .name("MeasureSpot" + i).address("서울특별시 종로구 사직로 161")
+                        .latitude(37.5796).longitude(126.9770)
+                        .source(SpotSource.TOUR_API).status(SpotStatus.APPROVED).build());
+                targets.add(URI.create("http://127.0.0.1:" + port + "/spots/" + s.getId() + "/related?limit=10"));
+            }
+        } else {
+            targets.add(URI.create("http://127.0.0.1:" + port + "/spots/nearby?lat=37.5796&lng=126.9770&radiusKm=5&limit=20"));
+        }
+        AtomicInteger nextTarget = new AtomicInteger();
+        URI nearby = targets.get(0);
         URI victim = URI.create("http://127.0.0.1:" + port + "/spots/" + spot.getId() + "/photos");
 
         // 예열: 첫 커넥션·JIT·클래스 로딩을 측정에서 뺀다.
         for (int i = 0; i < 10; i++) {
             send(http, victim);
         }
-        send(http, nearby);
+        send(http, targets.get(nextTarget.getAndIncrement() % targets.size()));
         externalCalls.set(0);
 
         List<Long> nearbyLatency = Collections.synchronizedList(new ArrayList<>());
@@ -153,7 +200,7 @@ class ExternalLatencyConnectionHoldTest {
         List<Future<?>> futures = new ArrayList<>();
         Future<?> nearbyScheduler = workers.submit(() -> dispatch(workers, start, 1000.0 / NEARBY_RPS, SECONDS * NEARBY_RPS, futures, () -> {
             long t = System.nanoTime();
-            int status = send(http, nearby);
+            int status = send(http, targets.get(nextTarget.getAndIncrement() % targets.size()));
             nearbyLatency.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t));
             if (status != 200) {
                 nearbyErrors.incrementAndGet();
@@ -190,8 +237,8 @@ class ExternalLatencyConnectionHoldTest {
         String text = String.format("""
 
                 ===== 외부 API 지연 측정: %s =====
-                조건: 외부 지연 %dms, nearby 초당 %d건 유입, %d초, 풀 최대 10, OSIV=%s, H2, %s
-                [느린 외부 호출 API] GET /spots/nearby
+                조건: 외부 지연 %dms, 초당 %d건 유입, %d초, 풀 최대 10, OSIV=%s, 추가 설정=[%s], H2, %s
+                [느린 외부 호출 API] %s
                   처리 %d건 (%.1f건/초), 실패 %d건
                   응답 p50 %dms / p95 %dms / 최대 %dms
                   외부 API 실제 호출 %d건
@@ -201,7 +248,8 @@ class ExternalLatencyConnectionHoldTest {
                 [DB 커넥션 풀]
                   사용 중 최대 %d/10, 대기 최대 %d명, 대기자가 있던 시간 %.0f%%
                 """,
-                LABEL, DELAY_MS, NEARBY_RPS, SECONDS, OSIV, LocalDateTime.now().withNano(0),
+                LABEL, DELAY_MS, NEARBY_RPS, SECONDS, OSIV, System.getenv().getOrDefault("EXTRA_PROPS", ""), LocalDateTime.now().withNano(0),
+                "related".equals(TARGET) ? "GET /spots/{id}/related (요청마다 다른 스팟)" : "GET /spots/nearby",
                 nearbySorted.size(), nearbySorted.size() / (double) SECONDS, nearbyErrors,
                 pct(nearbySorted, 50), pct(nearbySorted, 95), last(nearbySorted),
                 externalCalls.get(),
