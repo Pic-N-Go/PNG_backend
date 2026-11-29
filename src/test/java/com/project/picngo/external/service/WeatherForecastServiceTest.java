@@ -43,31 +43,21 @@ class WeatherForecastServiceTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    @DisplayName("시간대별 중기예보 최신 발표시각(tmFc)을 정확하게 산출한다")
-    void calculateLatestMidTermTmFc() {
-        // 06:30 이전 -> 전일 18시
-        LocalDateTime morningEarly = LocalDateTime.of(2026, 9, 20, 5, 0);
-        assertThat(service.calculateLatestMidTermTmFc(morningEarly)).isEqualTo("202609191800");
+    @DisplayName("중기예보 발표시각(tmFc) 후보를 최신순으로, 발표 30분 뒤부터, 24시간 이내만 만든다")
+    void midTermTmFcCandidates() {
+        // 06:30 이전 -> 전일 18시, 전일 06시
+        assertThat(service.midTermTmFcCandidates(LocalDateTime.of(2026, 9, 20, 6, 29)))
+                .containsExactly("202609191800", "202609190600");
 
-        LocalDateTime boundaryBefore0630 = LocalDateTime.of(2026, 9, 20, 6, 29);
-        assertThat(service.calculateLatestMidTermTmFc(boundaryBefore0630)).isEqualTo("202609191800");
+        // 06:30 ~ 18:30 -> 당일 06시가 맨 앞, 이어서 전일 18시·06시
+        assertThat(service.midTermTmFcCandidates(LocalDateTime.of(2026, 9, 20, 6, 30)))
+                .containsExactly("202609200600", "202609191800", "202609190600");
+        assertThat(service.midTermTmFcCandidates(LocalDateTime.of(2026, 9, 20, 18, 29)))
+                .containsExactly("202609200600", "202609191800", "202609190600");
 
-        // 06:30 ~ 18:30 -> 당일 06시
-        LocalDateTime boundary0630 = LocalDateTime.of(2026, 9, 20, 6, 30);
-        assertThat(service.calculateLatestMidTermTmFc(boundary0630)).isEqualTo("202609200600");
-
-        LocalDateTime noon = LocalDateTime.of(2026, 9, 20, 13, 0);
-        assertThat(service.calculateLatestMidTermTmFc(noon)).isEqualTo("202609200600");
-
-        LocalDateTime boundaryBefore1830 = LocalDateTime.of(2026, 9, 20, 18, 29);
-        assertThat(service.calculateLatestMidTermTmFc(boundaryBefore1830)).isEqualTo("202609200600");
-
-        // 18:30 이후 -> 당일 18시
-        LocalDateTime boundary1830 = LocalDateTime.of(2026, 9, 20, 18, 30);
-        assertThat(service.calculateLatestMidTermTmFc(boundary1830)).isEqualTo("202609201800");
-
-        LocalDateTime night = LocalDateTime.of(2026, 9, 20, 23, 50);
-        assertThat(service.calculateLatestMidTermTmFc(night)).isEqualTo("202609201800");
+        // 18:30 이후 -> 당일 18시가 맨 앞
+        assertThat(service.midTermTmFcCandidates(LocalDateTime.of(2026, 9, 20, 18, 30)))
+                .containsExactly("202609201800", "202609200600", "202609191800", "202609190600");
     }
 
     @Test

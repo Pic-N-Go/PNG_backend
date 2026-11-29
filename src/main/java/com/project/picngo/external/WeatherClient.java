@@ -95,7 +95,9 @@ public class WeatherClient {
             String urlStr = kmaBaseUrl + "/VilageFcstInfoService_2.0/getVilageFcst"
                     + "?serviceKey=" + serviceKey
                     + "&pageNo=1"
-                    + "&numOfRows=1000"
+                    // 2026-11 기상청 개편 뒤 단기예보가 D+4~5까지 나와 한 번에 1,000행을 넘는다(서울 1,052행 확인).
+                    // 1,000행으로 받으면 뒤쪽 날짜가 잘린다.
+                    + "&numOfRows=2000"
                     + "&dataType=JSON"
                     + "&base_date=" + baseDate
                     + "&base_time=" + baseTime
