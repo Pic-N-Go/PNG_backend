@@ -5,6 +5,7 @@ import tools.jackson.databind.exc.InvalidFormatException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
@@ -194,6 +195,20 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(CommonErrorCode.ENDPOINT_NOT_FOUND.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.ENDPOINT_NOT_FOUND));
+    }
+
+    /**
+     * 경로는 있지만 메서드가 다른 요청(POST 전용 경로에 GET 등). 전역 Exception 핸들러에 걸리면
+     * 500과 장애 알림이 나가는데, 클라이언트가 메서드를 잘못 고른 것이므로 405가 맞다.
+     *
+     * 스택트레이스는 남기지 않는다 - 404와 같은 이유다.
+     */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        log.warn("HttpRequestMethodNotSupportedException: method={}", e.getMethod());
+        return ResponseEntity
+                .status(CommonErrorCode.METHOD_NOT_ALLOWED.getStatus())
+                .body(ErrorResponse.of(CommonErrorCode.METHOD_NOT_ALLOWED));
     }
 
     // 예상하지 못한 예외(NPE, 쿼리 오류 등). ERROR 로그가 디스코드 알림으로 간다.
