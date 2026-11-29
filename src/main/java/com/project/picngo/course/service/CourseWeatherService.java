@@ -19,6 +19,7 @@ import com.project.picngo.spot.repository.SpotRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
@@ -41,6 +42,11 @@ public class CourseWeatherService {
     private final WeatherCacheService weatherCacheService;
     private final AirQualityClient airQualityClient;
 
+    /**
+     * 일차마다 캐시가 없으면 기상청·대기질·일출일몰 API를 부른다. 그동안 DB 커넥션을 쥐지 않게 트랜잭션 밖에서 실행한다.
+     * DB 조회는 저장소 메서드의 짧은 트랜잭션으로 끝난다.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<CourseWeatherResponse> getCourseWeather(Long userId, Long courseId) {
         Course course = courseRepository.findById(courseId)
                 .orElseThrow(() -> new CustomException(CourseErrorCode.COURSE_NOT_FOUND));

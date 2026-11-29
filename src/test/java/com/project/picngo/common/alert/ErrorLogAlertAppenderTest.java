@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -55,11 +56,23 @@ class ErrorLogAlertAppenderTest {
     }
 
     @Test
-    @DisplayName("WARN 이하 로그는 알리지 않는다 (중간 단계·클라이언트 오류)")
-    void ignoresWarn() {
+    @DisplayName("우리 코드의 WARN은 바로 알리지 않고 급증 집계(warn)로만 넘긴다")
+    void forwardsWarnToSurgeCounter() {
         ErrorLogAlertAppender appender = new ErrorLogAlertAppender(alerter);
 
         appender.doAppend(started(appender, event("com.project.picngo.external.TourApiClient", Level.WARN, "재시도", null)));
+
+        verify(alerter).warn(any(ErrorLogEvent.class));
+        verify(alerter, never()).alert(any(ErrorLogEvent.class));
+    }
+
+    @Test
+    @DisplayName("4xx 경고(예외 처리기)와 INFO 이하는 집계하지 않는다")
+    void ignoresClientErrorWarnAndInfo() {
+        ErrorLogAlertAppender appender = new ErrorLogAlertAppender(alerter);
+
+        appender.doAppend(started(appender, event(ErrorLogAlertAppender.CLIENT_ERROR_LOGGER, Level.WARN, "CustomException: {}", null, "x")));
+        appender.doAppend(started(appender, event("com.project.picngo.external.TourApiClient", Level.INFO, "조회", null)));
 
         verifyNoInteractions(alerter);
     }

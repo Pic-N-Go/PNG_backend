@@ -21,6 +21,7 @@ import com.project.picngo.spot.repository.ReviewRepository;
 import com.project.picngo.spot.repository.SpotRepository;
 import com.project.picngo.user.domain.User;
 import com.project.picngo.user.repository.UserRepository;
+import com.project.picngo.common.util.AfterCommit;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import lombok.extern.slf4j.Slf4j;
@@ -29,7 +30,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
@@ -56,6 +59,11 @@ public class ReviewService {
     private final UserRepository userRepository;
     private final ImageStorageService imageStorageService;
     private final ExifExtractor exifExtractor;
+    private final TransactionTemplate transactionTemplate;
+
+    /** 트랜잭션 밖에서 올린 사진. 저장 단계에서 리뷰에 붙인다. */
+    private record UploadedPhoto(String key, String url, PhotoExifInfo exif) {
+    }
 
     public ReviewListResponse getReviews(Long spotId, String sort, int page, int size) {
         if (!spotRepository.existsById(spotId)) {
@@ -165,19 +173,48 @@ public class ReviewService {
         return ReviewResponse.from(review, tagsOf(reviewId), photosOf(reviewId));
     }
 
-    @Transactional
+    /**
+     * 사진 업로드(S3)와 EXIF 추출은 트랜잭션 밖에서 하고, 리뷰·사진 저장과 스팟 평점 갱신만 짧은 트랜잭션으로 묶는다.
+     * 업로드가 느려도 DB 커넥션을 쥐고 기다리지 않게 하기 위해서다.
+     * <ol>
+     *   <li>입력 검증, 스팟 존재·중복 리뷰 확인 (짧은 조회)</li>
+     *   <li>사진마다 EXIF 추출·업로드 (트랜잭션 없음)</li>
+     *   <li>리뷰·사진 저장, 스팟 평점 갱신 (트랜잭션)</li>
+     * </ol>
+     * 2·3단계가 실패하면 이미 올린 사진을 지운다(보상 삭제). 3단계는 롤백된다.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ReviewResponse createReview(Long userId, Long spotId, ReviewCreateRequest request, List<MultipartFile> photos) {
         validateExifConsent(request.technicalExifConsent(), request.locationExifConsent());
 
-        Spot spot = spotRepository.findById(spotId)
-                .orElseThrow(() -> new CustomException(SpotErrorCode.SPOT_NOT_FOUND));
+        // 스팟은 엔티티 대신 있는지만 본다. 미리 읽어 두면 OSIV 때문에 3단계에서 업로드 전의 스팟을 그대로 쓰게 되고,
+        // 평점을 갱신하며 그 사이 바뀐 스팟 정보를 덮어쓸 수 있다.
+        if (!spotRepository.existsById(spotId)) {
+            throw new CustomException(SpotErrorCode.SPOT_NOT_FOUND);
+        }
 
-        // 스팟당 1인 1리뷰. 대부분의 케이스를 여기서 걸러내고, 동시 요청은 아래 DB 제약이 막는다.
+        // 스팟당 1인 1리뷰. 대부분의 케이스를 여기서 걸러내고(사진을 올리기 전에), 동시 요청은 저장 단계의 DB 제약이 막는다.
         if (reviewRepository.existsBySpotIdAndUserId(spotId, userId)) {
             throw new CustomException(ReviewErrorCode.REVIEW_ALREADY_EXISTS);
         }
 
         validatePhotoCount(0, photos);
+
+        List<UploadedPhoto> uploaded = new ArrayList<>();
+        try {
+            // 리뷰 ID가 아직 없어 작성자 기준 폴더에 올린다. 사진 위치는 사진마다 DB에 저장되므로 폴더 이름에 기대는 곳은 없다.
+            uploadPhotos(photos, "reviews/users/" + userId,
+                    request.technicalExifConsent(), request.locationExifConsent(), uploaded);
+            return transactionTemplate.execute(status -> saveReview(userId, spotId, request, uploaded));
+        } catch (RuntimeException e) {
+            deleteUploadedImages(keysOf(uploaded));
+            throw e;
+        }
+    }
+
+    private ReviewResponse saveReview(Long userId, Long spotId, ReviewCreateRequest request, List<UploadedPhoto> uploaded) {
+        Spot spot = spotRepository.findById(spotId)
+                .orElseThrow(() -> new CustomException(SpotErrorCode.SPOT_NOT_FOUND));
 
         Review review = Review.builder()
                 .spot(spot)
@@ -192,8 +229,8 @@ public class ReviewService {
                 .locationExifConsent(request.locationExifConsent())
                 .build();
 
-        // 커밋까지 미루면 제약 위반이 아래 catch 밖에서 터져 업로드된 S3 객체가 고아로 남는다.
-        // 여기서 flush해 사진 업로드 전에 위반을 확정시킨다.
+        // 커밋까지 미루면 제약 위반이 커밋 시점에 터진다. 여기서 flush해 409로 바꿀 수 있게 한다.
+        // 위반이면 롤백되고, 바깥에서 이미 올린 사진을 지운다.
         Review savedReview;
         try {
             savedReview = reviewRepository.saveAndFlush(review);
@@ -205,18 +242,11 @@ public class ReviewService {
             throw e;
         }
 
-        List<String> uploadedKeys = new ArrayList<>();
+        List<ReviewPhotoResponse> photoResponses = savePhotos(savedReview, uploaded);
 
-        try {
-            List<ReviewPhotoResponse> uploaded = uploadReviewPhotos(savedReview, photos, uploadedKeys);
+        updateSpotReviewStats(spot);
 
-            updateSpotReviewStats(spot);
-
-            return ReviewResponse.from(savedReview, request.tags() == null ? Set.of() : request.tags(), uploaded);
-        } catch (RuntimeException e) {
-            deleteUploadedImages(uploadedKeys);
-            throw e;
-        }
+        return ReviewResponse.from(savedReview, request.tags() == null ? Set.of() : request.tags(), photoResponses);
     }
 
     @Transactional
@@ -238,17 +268,25 @@ public class ReviewService {
     }
 
     // 사진 추가. PUT은 JSON이라 파일 파트를 받을 수 없어 별도 엔드포인트로 분리했다.
-    @Transactional
+    // 작성과 같이 업로드는 트랜잭션 밖에서 하고, 사진 저장만 짧은 트랜잭션으로 묶는다.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<ReviewPhotoResponse> addReviewPhotos(Long userId, Long reviewId, List<MultipartFile> photos) {
         Review review = findMyReview(userId, reviewId);
         validatePhotoCount(reviewPhotoRepository.countByReviewId(reviewId), photos);
 
-        List<String> uploadedKeys = new ArrayList<>();
+        List<UploadedPhoto> uploaded = new ArrayList<>();
         try {
-            uploadReviewPhotos(review, photos, uploadedKeys);
-            return photosOf(reviewId);
+            uploadPhotos(photos, "reviews/" + reviewId,
+                    review.getTechnicalExifConsent(), review.getLocationExifConsent(), uploaded);
+            return transactionTemplate.execute(status -> {
+                Review target = findMyReview(userId, reviewId);
+                // 올리는 사이 다른 요청이 사진을 더했을 수 있어 다시 센다.
+                validatePhotoCount(reviewPhotoRepository.countByReviewId(reviewId), uploaded.size());
+                savePhotos(target, uploaded);
+                return photosOf(reviewId);
+            });
         } catch (RuntimeException e) {
-            deleteUploadedImages(uploadedKeys);
+            deleteUploadedImages(keysOf(uploaded));
             throw e;
         }
     }
@@ -303,7 +341,9 @@ public class ReviewService {
         reviewPhotoRepository.delete(photo);
         reviewPhotoRepository.flush();
 
-        deleteUploadedImages(List.of(photo.getObjectKey()));
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        List<String> photoKeys = List.of(photo.getObjectKey());
+        AfterCommit.run(() -> deleteUploadedImages(photoKeys));
     }
 
     @Transactional
@@ -318,7 +358,8 @@ public class ReviewService {
         reviewRepository.delete(review);
         reviewRepository.flush();
 
-        deleteUploadedImages(photoKeys);
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        AfterCommit.run(() -> deleteUploadedImages(photoKeys));
 
         updateSpotReviewStats(spot);
     }
@@ -401,30 +442,35 @@ public class ReviewService {
         return distribution;
     }
 
-    private List<ReviewPhotoResponse> uploadReviewPhotos(Review review, List<MultipartFile> photos, List<String> uploadedKeys) {
-        if (countUploadable(photos) == 0) {
-            return List.of();
+    /** 사진마다 EXIF를 뽑고 S3에 올린다. 올린 것은 실패해도 지울 수 있게 {@code uploaded}에 바로 쌓는다. 빈 파트는 건너뛴다. */
+    private void uploadPhotos(List<MultipartFile> photos, String directory,
+                              ExifConsentStatus technicalConsent, ExifConsentStatus locationConsent,
+                              List<UploadedPhoto> uploaded) {
+        if (photos == null) {
+            return;
         }
-
-        List<ReviewPhotoResponse> uploaded = new ArrayList<>();
-
         for (MultipartFile photo : photos) {
             if (photo == null || photo.isEmpty()) {
                 continue;
             }
-
-            PhotoExifInfo exif = exifExtractor.extract(photo, review.getTechnicalExifConsent(), review.getLocationExifConsent());
-
-            ImageUploadResult uploadResult = imageStorageService.upload(photo, "reviews/" + review.getId());
-            uploadedKeys.add(uploadResult.key());
-
-            ReviewPhoto reviewPhoto = ReviewPhoto.uploaded(review, uploadResult.key(), exif);
-
-            reviewPhotoRepository.save(reviewPhoto);
-            uploaded.add(new ReviewPhotoResponse(reviewPhoto.getId(), uploadResult.url()));
+            PhotoExifInfo exif = exifExtractor.extract(photo, technicalConsent, locationConsent);
+            ImageUploadResult uploadResult = imageStorageService.upload(photo, directory);
+            uploaded.add(new UploadedPhoto(uploadResult.key(), uploadResult.url(), exif));
         }
+    }
 
-        return uploaded;
+    private List<ReviewPhotoResponse> savePhotos(Review review, List<UploadedPhoto> uploaded) {
+        List<ReviewPhotoResponse> responses = new ArrayList<>();
+        for (UploadedPhoto photo : uploaded) {
+            ReviewPhoto reviewPhoto = ReviewPhoto.uploaded(review, photo.key(), photo.exif());
+            reviewPhotoRepository.save(reviewPhoto);
+            responses.add(new ReviewPhotoResponse(reviewPhoto.getId(), photo.url()));
+        }
+        return responses;
+    }
+
+    private static List<String> keysOf(List<UploadedPhoto> uploaded) {
+        return uploaded.stream().map(UploadedPhoto::key).toList();
     }
 
     // 빈 파트는 업로드에서 건너뛰므로 개수 검증도 같은 기준으로 센다.
@@ -437,7 +483,11 @@ public class ReviewService {
 
     // 기존 사진 + 신규 파일 합계로 상한을 검증한다. 작성은 기존 0장.
     static void validatePhotoCount(int existingCount, List<MultipartFile> newPhotos) {
-        if (existingCount + countUploadable(newPhotos) > MAX_REVIEW_PHOTO_COUNT) {
+        validatePhotoCount(existingCount, countUploadable(newPhotos));
+    }
+
+    static void validatePhotoCount(int existingCount, int newCount) {
+        if (existingCount + newCount > MAX_REVIEW_PHOTO_COUNT) {
             throw new CustomException(ReviewErrorCode.REVIEW_PHOTO_TOO_MANY);
         }
     }

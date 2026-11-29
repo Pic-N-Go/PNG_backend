@@ -7,7 +7,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.util.DefaultUriBuilderFactory;
+import org.springframework.web.util.UriUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
@@ -54,7 +56,9 @@ public class TarRlteTarApiClient {
                                 .queryParam("MobileApp", "picngo")
                                 .queryParam("_type", "json")
                                 .queryParam("baseYm", resolvedBaseYm)
-                                .queryParam("keyword", keyword.trim())
+                                // 서비스키가 이미 인코딩된 값이라 주소 인코딩을 꺼 두었다(EncodingMode.NONE). 그래서 한글 값은 직접 인코딩한다.
+                                // 인코딩하지 않으면 관광공사 서버가 400으로 거절한다(운영 로그와 서버에서 직접 호출해 확인).
+                                .queryParam("keyword", UriUtils.encodeQueryParam(keyword.trim(), StandardCharsets.UTF_8))
                                 .queryParam("pageNo", 1)
                                 .queryParam("numOfRows", Math.max(1, numOfRows));
 

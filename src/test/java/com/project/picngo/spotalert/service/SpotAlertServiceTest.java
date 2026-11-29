@@ -15,6 +15,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.project.picngo.support.NoOpTransactionManager;
+import com.project.picngo.spotalert.dto.SpotAlertSettingUpdateRequest;
+import java.util.ArrayList;
+import java.util.List;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Collections;
@@ -41,6 +48,10 @@ class SpotAlertServiceTest {
     private NotificationSettingRepository notificationSettingRepository;
     @Mock
     private WeatherMatchService weatherMatchService;
+
+    // 콜백을 실제로 실행하는 트랜잭션 템플릿. 콜백 안에서는 "트랜잭션 중"으로 보인다.
+    @Spy
+    private TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
     @InjectMocks
     private SpotAlertService spotAlertService;
@@ -124,5 +135,36 @@ class SpotAlertServiceTest {
         assertThat(response.spotName()).isEqualTo("남산 팔각정");
         assertThat(response.isAlertEnabled()).isTrue();
         assertThat(response.alertTimingDays()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("출사알림 설정 저장: 저장은 트랜잭션 안에서, 날씨 예보는 커밋 뒤 트랜잭션 밖에서 붙인다")
+    void updateSpotAlertSettings_weatherOutsideTransaction() {
+        Long userId = 1L;
+        Long spotId = 10L;
+        Spot spot = Spot.builder()
+                .name("남산 팔각정")
+                .address("서울특별시 중구 회현동")
+                .latitude(37.551)
+                .longitude(126.988)
+                .build();
+        List<String> calls = new ArrayList<>();
+        given(userRepository.existsById(userId)).willReturn(true);
+        given(spotAlertRepository.findByUserIdAndSpotId(userId, spotId)).willReturn(Optional.empty());
+        given(spotAlertRepository.save(org.mockito.ArgumentMatchers.any(SpotAlert.class))).willAnswer(invocation -> {
+            calls.add("save tx=" + TransactionSynchronizationManager.isActualTransactionActive());
+            return invocation.getArgument(0);
+        });
+        given(spotRepository.findById(spotId)).willReturn(Optional.of(spot));
+        given(weatherCacheService.getCached7DayForecast(anyDouble(), anyDouble(), anyString())).willAnswer(invocation -> {
+            calls.add("weather tx=" + TransactionSynchronizationManager.isActualTransactionActive());
+            return Collections.emptyList();
+        });
+        SpotAlertSettingUpdateRequest request = new SpotAlertSettingUpdateRequest(
+                "메모", null, null, null, true, 1, null, null);
+
+        spotAlertService.updateSpotAlertSettings(userId, spotId, request);
+
+        assertThat(calls).containsExactly("save tx=true", "weather tx=false");
     }
 }

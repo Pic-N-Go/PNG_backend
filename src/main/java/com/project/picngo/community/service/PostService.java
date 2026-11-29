@@ -25,9 +25,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.*;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.*;
@@ -54,6 +56,11 @@ public class PostService {
     private final ExifExtractor exifExtractor;
     private final ImageStorageService imageStorageService;
     private final NotificationService notificationService;
+    private final TransactionTemplate transactionTemplate;
+
+    /** 트랜잭션 밖에서 올린 사진. 저장 단계에서 글에 붙인다. */
+    private record UploadedImage(String key, PhotoExifInfo exif) {
+    }
 
     /**
      * @param authorId 지정하면 그 사용자가 쓴 글만 준다(프로필 화면의 게시글 탭).
@@ -93,15 +100,38 @@ public class PostService {
         return toResponse(findPost(postId), userId);
     }
 
-    @Transactional
+    /**
+     * 사진 업로드(S3)와 EXIF 주소 변환(카카오)은 트랜잭션 밖에서 하고, DB 저장만 짧은 트랜잭션으로 묶는다.
+     * 업로드가 느려도 DB 커넥션을 쥐고 기다리지 않게 하기 위해서다.
+     * <ol>
+     *   <li>입력 검증, 작성자·스팟 확인 (짧은 조회)</li>
+     *   <li>사진마다 EXIF 추출·업로드 (트랜잭션 없음)</li>
+     *   <li>글·사진 저장, 팔로워 알림 (트랜잭션)</li>
+     * </ol>
+     * 2·3단계가 실패하면 이미 올린 사진을 지운다(보상 삭제). 3단계는 롤백된다.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PostResponse createPost(Long userId, PostCreateRequest request, List<MultipartFile> images) {
         validateExifConsent(request.technicalExifConsent(), request.locationExifConsent());
         validatePostImages(images);
+        // 없는 사용자·스팟이면 사진을 올리기 전에 거절한다.
+        findAuthor(userId);
+        findSpot(request.spotId());
 
-        User author = userRepository.findById(userId)
-                .orElseThrow(() -> new CustomException(UserErrorCode.USER_NOT_FOUND));
-        Spot spot = request.spotId() == null ? null : spotRepository.findById(request.spotId())
-                        .orElseThrow(() -> new CustomException(SpotErrorCode.SPOT_NOT_FOUND));
+        List<UploadedImage> uploaded = new ArrayList<>();
+        try {
+            uploadImages(images, userId, request.technicalExifConsent(), request.locationExifConsent(), uploaded);
+            return transactionTemplate.execute(status -> savePost(userId, request, uploaded));
+        } catch (RuntimeException exception) {
+            deleteUploadedImages(keysOf(uploaded));
+            throw exception;
+        }
+    }
+
+    private PostResponse savePost(Long userId, PostCreateRequest request, List<UploadedImage> uploaded) {
+        // 트랜잭션 안에서 다시 읽는다. OSIV가 켜져 있으면 1단계에서 읽은 것이 1차 캐시에서 나와 쿼리는 다시 나가지 않는다.
+        User author = findAuthor(userId);
+        Spot spot = findSpot(request.spotId());
 
         Post post = postRepository.save(Post.create(
                 author,
@@ -115,30 +145,13 @@ public class PostService {
                 request.technicalExifConsent(),
                 request.locationExifConsent()
         ));
+        attachImages(post, userId, uploaded, 0);
+        imageRepository.flush();
 
-        List<String> uploadedKeys = new ArrayList<>();
-        try {
-            for (int index = 0; index < images.size(); index++) {
-                MultipartFile file = images.get(index);
-                PhotoExifInfo exif = exifExtractor.extract(file, post.getTechnicalExifConsent(), post.getLocationExifConsent());
-                ImageUploadResult uploaded = imageStorageService.upload(file, "community/" + userId);
-                uploadedKeys.add(uploaded.key());
+        // 🔔 팔로워(구독자) 대상 새 글 알림 비동기 큐 Fan-out
+        sendNewPostNotificationsToFollowers(author, post);
 
-                PostImage image = PostImage.uploaded(userId, uploaded.key(), exif);
-                image.attachTo(post, index);
-                imageRepository.save(image);
-            }
-            imageRepository.flush();
-
-            // 🔔 팔로워(구독자) 대상 새 글 알림 비동기 큐 Fan-out
-            sendNewPostNotificationsToFollowers(author, post);
-
-            return toResponse(post, userId);
-            //오류 발생 시 s3 업로드 삭제, 트랜잭션 롤백으로 데이터 정합성 보장
-        } catch (RuntimeException exception) {
-            deleteUploadedImages(uploadedKeys);
-            throw exception;
-        }
+        return toResponse(post, userId);
     }
 
     @Transactional
@@ -199,8 +212,46 @@ public class PostService {
         return new ReactionResponse(false, findPost(postId).getBookmarkCount());
     }
 
-    @Transactional
+    /**
+     * 새 사진 업로드는 트랜잭션 밖에서 하고, 글을 잠그고 고치는 부분만 짧은 트랜잭션으로 묶는다.
+     * 업로드하는 동안 글에 잠금(SELECT ... FOR UPDATE)이 걸려 있으면 같은 글의 좋아요·북마크가 업로드가 끝날 때까지 기다린다.
+     * <ol>
+     *   <li>새 사진이 있으면: 작성자·최종 장수를 잠금 없이 먼저 확인 (틀리면 올리기 전에 거절)</li>
+     *   <li>새 사진 EXIF 추출·업로드 (트랜잭션 없음)</li>
+     *   <li>글을 잠그고 다시 확인한 뒤 수정·사진 반영 (트랜잭션)</li>
+     * </ol>
+     * 1단계는 엔티티가 아니라 필요한 값만 읽는다. 엔티티를 미리 읽어 두면 OSIV 때문에 3단계에서 업로드 전의 값을 그대로 쓰게 되고,
+     * 그 사이 다른 요청이 올린 좋아요 수를 수정 저장이 덮어쓸 수 있다.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PostResponse updatePost(Long postId, Long userId, PostUpdateRequest request, List<MultipartFile> newImages) {
+        List<MultipartFile> files = newImages == null ? List.of() : newImages;
+        validateNewImageFiles(files);
+        if (files.isEmpty()) {
+            return transactionTemplate.execute(status -> applyUpdate(postId, userId, request, List.of()));
+        }
+
+        PostImageUploadTarget target = postRepository.findImageUploadTarget(postId)
+                .orElseThrow(() -> new CustomException(CommunityErrorCode.POST_NOT_FOUND));
+        if (userId == null || !Objects.equals(target.authorId(), userId)) {
+            throw new CustomException(CommunityErrorCode.POST_FORBIDDEN);
+        }
+        int retainedCount = request.retainedImageIds() == null
+                ? (int) imageRepository.countByPostId(postId)
+                : request.retainedImageIds().size();
+        validateFinalImageCount(retainedCount + files.size());
+
+        List<UploadedImage> uploaded = new ArrayList<>();
+        try {
+            uploadImages(files, userId, target.technicalExifConsent(), target.locationExifConsent(), uploaded);
+            return transactionTemplate.execute(status -> applyUpdate(postId, userId, request, uploaded));
+        } catch (RuntimeException exception) {
+            deleteUploadedImages(keysOf(uploaded));
+            throw exception;
+        }
+    }
+
+    private PostResponse applyUpdate(Long postId, Long userId, PostUpdateRequest request, List<UploadedImage> uploaded) {
         Post post = findPostForUpdate(postId);
         validatePostAuthor(post, userId);
 
@@ -216,13 +267,9 @@ public class PostService {
 
         List<PostImage> existingImages = imageRepository.findByPostIdOrderByPostOrderAsc(postId);
 
-        List<MultipartFile> files = newImages == null ? List.of() : newImages;
-
-        validateNewImageFiles(files);
-
         List<PostImage> retainedImages = resolveRetainedImages(existingImages, request.retainedImageIds());
 
-        validateFinalImageCount(retainedImages.size() + files.size());
+        validateFinalImageCount(retainedImages.size() + uploaded.size());
 
         Set<Long> retainedImageIds = retainedImages.stream()
                 .map(PostImage::getId)
@@ -240,38 +287,51 @@ public class PostService {
             retainedImages.get(index).changePostOrder(index);
         }
 
-        List<String> newlyUploadedKeys = new ArrayList<>();
-        try {
-            for (int index = 0; index < files.size(); index++) {
-                MultipartFile file = files.get(index);
+        attachImages(post, userId, uploaded, retainedImages.size());
 
-                PhotoExifInfo exif = exifExtractor.extract(file, post.getTechnicalExifConsent(), post.getLocationExifConsent());
-
-                ImageUploadResult uploaded = imageStorageService.upload(file, "community/" + userId);
-
-                newlyUploadedKeys.add(uploaded.key());
-
-                PostImage image = PostImage.uploaded(userId, uploaded.key(), exif);
-
-                image.attachTo(post, retainedImages.size() + index);
-
-                imageRepository.save(image);
-            }
-
-            if (!removedImages.isEmpty()) {
-                imageRepository.deleteAll(removedImages);
-            }
-
-            imageRepository.flush();
-
-            deleteImagesAfterCommit(removedObjectKeys);
-
-            return toResponse(post, userId);
-
-        } catch (RuntimeException exception) {
-            deleteUploadedImages(newlyUploadedKeys);
-            throw exception;
+        if (!removedImages.isEmpty()) {
+            imageRepository.deleteAll(removedImages);
         }
+
+        imageRepository.flush();
+
+        deleteImagesAfterCommit(removedObjectKeys);
+
+        return toResponse(post, userId);
+    }
+
+    /** 사진마다 EXIF를 뽑고 S3에 올린다. 올린 것은 실패해도 지울 수 있게 {@code uploaded}에 바로 쌓는다. */
+    private void uploadImages(List<MultipartFile> files, Long userId,
+                              ExifConsentStatus technicalConsent, ExifConsentStatus locationConsent,
+                              List<UploadedImage> uploaded) {
+        for (MultipartFile file : files) {
+            PhotoExifInfo exif = exifExtractor.extract(file, technicalConsent, locationConsent);
+            ImageUploadResult result = imageStorageService.upload(file, "community/" + userId);
+            uploaded.add(new UploadedImage(result.key(), exif));
+        }
+    }
+
+    private void attachImages(Post post, Long userId, List<UploadedImage> uploaded, int firstOrder) {
+        for (int index = 0; index < uploaded.size(); index++) {
+            UploadedImage upload = uploaded.get(index);
+            PostImage image = PostImage.uploaded(userId, upload.key(), upload.exif());
+            image.attachTo(post, firstOrder + index);
+            imageRepository.save(image);
+        }
+    }
+
+    private static List<String> keysOf(List<UploadedImage> uploaded) {
+        return uploaded.stream().map(UploadedImage::key).toList();
+    }
+
+    private User findAuthor(Long userId) {
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new CustomException(UserErrorCode.USER_NOT_FOUND));
+    }
+
+    private Spot findSpot(Long spotId) {
+        return spotId == null ? null : spotRepository.findById(spotId)
+                .orElseThrow(() -> new CustomException(SpotErrorCode.SPOT_NOT_FOUND));
     }
 
     @Transactional

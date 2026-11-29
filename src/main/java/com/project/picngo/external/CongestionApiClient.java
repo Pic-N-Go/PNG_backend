@@ -9,7 +9,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.util.DefaultUriBuilderFactory;
+import org.springframework.web.util.UriUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Collections;
@@ -64,7 +66,9 @@ public class CongestionApiClient {
                                 .queryParam("pageNo", pageNo)
                                 .queryParam("numOfRows", numOfRows);
                         if (spotName != null && !spotName.isBlank()) {
-                            builder.queryParam("tAtsNm", spotName.trim());
+                            // 서비스키가 이미 인코딩된 값이라 주소 인코딩을 꺼 두었다(EncodingMode.NONE). 그래서 한글 값은 직접 인코딩한다.
+                            // 인코딩하지 않으면 관광공사 서버가 400으로 거절한다(운영 로그와 서버에서 직접 호출해 확인).
+                            builder.queryParam("tAtsNm", UriUtils.encodeQueryParam(spotName.trim(), StandardCharsets.UTF_8));
                         }
                         URI finalUri = builder.build();
                         log.info("[CongestionApiClient] GET 호출: {}", maskKey(finalUri));

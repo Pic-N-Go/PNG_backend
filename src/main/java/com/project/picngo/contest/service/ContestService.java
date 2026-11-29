@@ -49,6 +49,7 @@ import com.project.picngo.spot.domain.Spot;
 import com.project.picngo.spot.repository.SpotRepository;
 import com.project.picngo.user.domain.User;
 import com.project.picngo.user.repository.UserRepository;
+import com.project.picngo.common.util.AfterCommit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -56,9 +57,11 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
@@ -90,6 +93,7 @@ public class ContestService {
     private final ImageStorageService imageStorageService;
     private final ExifExtractor exifExtractor;
     private final NotificationService notificationService;
+    private final TransactionTemplate transactionTemplate;
 
     // 프론트 UI가 "3장 출품 · 3표"로 고정돼 있다. 회차마다 다르게 줄 이유가 아직 없어 기본값으로 둔다.
     private static final int DEFAULT_MAX_ENTRIES_PER_USER = 3;
@@ -356,44 +360,66 @@ public class ContestService {
     }
 
     // 출품작 등록
-    @Transactional
+    // 사진 업로드(S3)와 EXIF 추출은 트랜잭션 밖에서 하고, 출품작 저장만 짧은 트랜잭션으로 묶는다.
+    // 업로드가 느려도 DB 커넥션을 쥐고 기다리지 않게 하기 위해서다. 저장이 실패하면 올린 사진을 지운다.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ContestEntryResponse createEntry(
             Long contestId,
             Long userId,
             ContestCreateEntryRequest request,
             MultipartFile photo
     ) {
-        User user = getUser(userId);
-        Contest contest = getContestById(contestId);
+        // 출품 기간·출품 수·스팟을 사진을 올리기 전에 먼저 확인한다. 저장할 때 한 번 더 확인한다.
+        validateEntryAllowed(getContestById(contestId), getUser(userId));
+        getSpotOrNull(request.spotId());
+
+        String photoKey = null;
+        try {
+            photoKey = imageStorageService.upload(photo, "contests/" + contestId).key();
+
+            // 클라이언트가 원본에서 읽어 보낸 값이 우선이다. 피커가 재인코딩하면서 메타데이터를
+            // 떨어뜨리는 경우가 많아, 업로드된 바이트에서 뽑는 건 폴백으로만 쓴다.
+            // 둘 다 없으면 null이고(스크린샷·편집본), 그건 정상 경로다.
+            LocalDateTime shotAt = request.shotAt() != null
+                    ? request.shotAt()
+                    : exifExtractor.extract(photo).takenAt();
+
+            String key = photoKey;
+            return transactionTemplate.execute(status -> {
+                User user = getUser(userId);
+                Contest contest = getContestById(contestId);
+                // 올리는 사이 출품이 마감됐거나 다른 요청으로 출품 수가 찼을 수 있다.
+                validateEntryAllowed(contest, user);
+                Spot spot = getSpotOrNull(request.spotId());
+
+                ContestEntry entry = ContestEntry.create(
+                        contest,
+                        user,
+                        key,
+                        request.caption(),
+                        spot,
+                        resolveSpotName(request, spot),
+                        shotAt
+                );
+
+                ContestEntry savedEntry = contestEntryRepository.save(entry);
+                return toEntryResponse(contest, savedEntry, user, false);
+            });
+        } catch (RuntimeException exception) {
+            if (photoKey != null) {
+                deleteThemeImageQuietly(photoKey, "출품작 저장 실패 후 사진 삭제 실패");
+            }
+            throw exception;
+        }
+    }
+
+    private void validateEntryAllowed(Contest contest, User user) {
         validatePhase(contest, ContestPhase.SUBMITTING, ContestErrorCode.NOT_SUBMITTING_PERIOD);
 
         long myEntryCount = contestEntryRepository.countByContestAndUser(contest, user);
         if (myEntryCount >= contest.getMaxEntriesPerUser()) {
             throw new CustomException(ContestErrorCode.ENTRY_LIMIT_EXCEEDED);
         }
-
-        Spot spot = getSpotOrNull(request.spotId());
-        ImageUploadResult uploadResult = imageStorageService.upload(photo, "contests/" + contest.getId());
-
-        // 클라이언트가 원본에서 읽어 보낸 값이 우선이다. 피커가 재인코딩하면서 메타데이터를
-        // 떨어뜨리는 경우가 많아, 업로드된 바이트에서 뽑는 건 폴백으로만 쓴다.
-        // 둘 다 없으면 null이고(스크린샷·편집본), 그건 정상 경로다.
-        LocalDateTime shotAt = request.shotAt() != null
-                ? request.shotAt()
-                : exifExtractor.extract(photo).takenAt();
-
-        ContestEntry entry = ContestEntry.create(
-                contest,
-                user,
-                uploadResult.key(),
-                request.caption(),
-                spot,
-                resolveSpotName(request, spot),
-                shotAt
-        );
-
-        ContestEntry savedEntry = contestEntryRepository.save(entry);
-        return toEntryResponse(contest, savedEntry, user, false);
     }
 
     // 출품작 삭제
@@ -415,8 +441,11 @@ public class ContestService {
         contestVoteRepository.deleteAllByEntry(entry);
         rankingSnapshotRepository.deleteAllByEntry(entry);
         contestReportRepository.deleteAllByEntry(entry);
-        imageStorageService.delete(entry.getPhotoUrl());
         contestEntryRepository.delete(entry);
+
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        String photoKey = entry.getPhotoUrl();
+        AfterCommit.run(() -> deleteThemeImageQuietly(photoKey, "출품작 사진 S3 삭제 실패"));
     }
 
     // 출품작 투표
@@ -1219,11 +1248,13 @@ public class ContestService {
         rankingSnapshotRepository.deleteAllByEntry(entry);
         contestReportRepository.deleteAllByEntry(entry);
 
-        if (entry.getPhotoUrl() != null) {
-            imageStorageService.delete(entry.getPhotoUrl());
-        }
-
         contestEntryRepository.delete(entry);
+
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        String photoKey = entry.getPhotoUrl();
+        if (photoKey != null) {
+            AfterCommit.run(() -> deleteThemeImageQuietly(photoKey, "출품작 사진 S3 삭제 실패"));
+        }
     }
 
     // 관리자용 전체 신고 내역 조회

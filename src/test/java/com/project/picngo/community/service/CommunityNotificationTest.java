@@ -92,7 +92,8 @@ class CommunityNotificationTest {
                 spotRepository,
                 exifExtractor,
                 imageStorageService,
-                notificationService
+                notificationService,
+                new org.springframework.transaction.support.TransactionTemplate(new com.project.picngo.support.NoOpTransactionManager())
         );
 
         postCommentService = new PostCommentService(
@@ -112,7 +113,8 @@ class CommunityNotificationTest {
                 passwordEncoder,
                 imageStorageService,
                 refreshTokenService,
-                notificationService
+                notificationService,
+                new org.springframework.transaction.support.TransactionTemplate(new com.project.picngo.support.NoOpTransactionManager())
         );
 
         author = mock(User.class);
