@@ -15,6 +15,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import java.sql.SQLException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -209,6 +210,17 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(CommonErrorCode.METHOD_NOT_ALLOWED.getStatus())
                 .body(ErrorResponse.of(CommonErrorCode.METHOD_NOT_ALLOWED));
+    }
+
+    /**
+     * 응답을 쓰는 도중 클라이언트가 연결을 끊은 경우(모니터링 수집기의 타임아웃 등).
+     * 서버 장애가 아니므로 ERROR 알림으로 올리지 않는다.
+     *
+     * <p>연결이 이미 끊겨 응답 본문을 쓸 수 없으므로 아무것도 반환하지 않는다.
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientDisconnected(AsyncRequestNotUsableException e) {
+        log.warn("클라이언트 연결 끊김으로 응답을 쓰지 못했다: {}", e.getClass().getSimpleName());
     }
 
     // 예상하지 못한 예외(NPE, 쿼리 오류 등). ERROR 로그가 디스코드 알림으로 간다.
