@@ -12,10 +12,14 @@ import java.time.Instant;
  *
  * <p>저장소가 공개라서 본문에는 값을 넣지 않는다.
  * 예외 메시지와 값이 채워진 로그 문구 대신, 값이 채워지기 전 문구 틀과 경로 틀만 넣는다.
+ *
+ * <p>{@code ai-fix} 라벨도 미리 붙인다. 제출하면 로컬 AI 수정 작업이 가져간다.
+ * 맡기기 싫으면 제출 화면에서 라벨을 빼면 된다. 쓰기 권한이 없는 사람에게는 GitHub이 라벨을 무시한다.
  */
 final class GitHubIssueLink {
 
     private static final String TITLE_PREFIX = "[장애] ";
+    static final String AI_FIX_LABEL = "ai-fix";
 
     private GitHubIssueLink() {
     }
@@ -25,7 +29,8 @@ final class GitHubIssueLink {
         String title = TITLE_PREFIX + fingerprint.title() + " @ " + fingerprint.location();
         return "https://github.com/" + repository + "/issues/new"
                 + "?title=" + encode(title)
-                + "&body=" + encode(body(event, fingerprint, environment, occurredAt));
+                + "&body=" + encode(body(event, fingerprint, environment, occurredAt))
+                + "&labels=" + encode(AI_FIX_LABEL);
     }
 
     private static String body(ErrorLogEvent event, ErrorFingerprint fingerprint, String environment, Instant occurredAt) {

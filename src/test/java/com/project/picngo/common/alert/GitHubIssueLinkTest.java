@@ -35,6 +35,15 @@ class GitHubIssueLinkTest {
     }
 
     @Test
+    @DisplayName("ai-fix 라벨을 미리 붙여, 제출하면 AI 수정 작업이 가져가게 한다")
+    void prefillsAiFixLabel() {
+        ErrorLogEvent event = courseFailure();
+        String link = GitHubIssueLink.build(REPO, event, ErrorFingerprint.from(event), "prod", AT);
+
+        assertThat(query(link).get("labels")).isEqualTo("ai-fix");
+    }
+
+    @Test
     @DisplayName("공개 저장소라 예외 메시지·채워진 로그 문구·실제 경로는 넣지 않는다")
     void excludesValues() {
         ErrorLogEvent event = courseFailure();
