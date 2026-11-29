@@ -78,6 +78,18 @@ class ErrorLogAlertAppenderTest {
     }
 
     @Test
+    @DisplayName("예외 처리기의 4xx 경고는 묶음 키가 실린 것만 급증 집계로 넘긴다")
+    void forwardsClientErrorWarnOnlyWithAlertKey() {
+        ErrorLogAlertAppender appender = new ErrorLogAlertAppender(alerter);
+        LoggingEvent counted = event(ErrorLogAlertAppender.CLIENT_ERROR_LOGGER, Level.WARN, "CustomException: {}", null, "x");
+        counted.setMDCPropertyMap(Map.of(AlertMdc.ALERT_KEY, "METHOD_NOT_ALLOWED"));
+
+        appender.doAppend(started(appender, counted));
+
+        verify(alerter).warn(any());
+    }
+
+    @Test
     @DisplayName("라이브러리 로그는 알리지 않는다")
     void ignoresLibraryLogs() {
         ErrorLogAlertAppender appender = new ErrorLogAlertAppender(alerter);
