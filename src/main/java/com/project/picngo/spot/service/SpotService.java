@@ -18,7 +18,6 @@ import com.project.picngo.spot.domain.enums.SpotStatus;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.project.picngo.external.TarRlteTarApiClient;
-import com.project.picngo.external.TourApiClient;
 import com.project.picngo.external.dto.TarRlteTarResponse;
 import com.project.picngo.external.dto.CongestionApiResponse;
 import com.project.picngo.external.service.CongestionCacheService;
@@ -100,7 +99,6 @@ public class SpotService {
     private final TarRlteTarApiClient tarRlteTarApiClient;
     private final AdministrativeCodeResolver administrativeCodeResolver;
     private final StringRedisTemplate redisTemplate;
-    private final TourApiClient tourApiClient;
     private final PhotoAwardRepository photoAwardRepository;
     private final CongestionCacheService congestionCacheService;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -119,7 +117,6 @@ public class SpotService {
             @Nullable TarRlteTarApiClient tarRlteTarApiClient,
             @Nullable AdministrativeCodeResolver administrativeCodeResolver,
             @Nullable StringRedisTemplate redisTemplate,
-            @Nullable TourApiClient tourApiClient,
             @Nullable PhotoAwardRepository photoAwardRepository,
             @Nullable CongestionCacheService congestionCacheService
     ) {
@@ -135,7 +132,6 @@ public class SpotService {
         this.tarRlteTarApiClient = tarRlteTarApiClient;
         this.administrativeCodeResolver = administrativeCodeResolver;
         this.redisTemplate = redisTemplate;
-        this.tourApiClient = tourApiClient;
         this.photoAwardRepository = photoAwardRepository;
         this.congestionCacheService = congestionCacheService;
     }
@@ -160,7 +156,6 @@ public class SpotService {
                 meterRegistry,
                 searchProperties,
                 embeddingClient,
-                null,
                 null,
                 null,
                 null,
@@ -217,18 +212,10 @@ public class SpotService {
                 .toList();
     }
 
+    // 주변 스팟은 우리 DB만 조회한다. 예전에는 공모전 심사용 호출 이력을 남기려고 TourAPI도 불렀는데,
+    // 결과를 쓰지 않으면서 트랜잭션 안에서 기다려 DB 커넥션을 묶었다(외부 2초 지연·초당 10건에서
+    // DB만 쓰는 다른 API p50 9초). 심사가 끝나 호출을 지웠다.
     public List<NearbySpotResponse> getNearbySpots(Double lat, Double lng, Double radiusKm, int limit) {
-        // [공모전 심사 대비 실시간 API 호출] 한국관광공사 locationBasedList2 실시간 조회
-        // 실제 API 호출 이력을 남겨 로컬 DB만 사용하는 서비스에 대한 감점 리스크를 방어한다.
-        if (tourApiClient != null && lat != null && lng != null) {
-            try {
-                int radiusMeters = (int) (Math.min(radiusKm != null ? radiusKm : 5.0, 20.0) * 1000);
-                tourApiClient.getLocationBasedList(lng, lat, radiusMeters, 1, clampLimit(limit, 20));
-            } catch (Exception e) {
-                log.warn("[SpotService] TourAPI locationBasedList 실시간 호출 실패 (무시하고 로컬 DB로 계속): {}", e.getMessage());
-            }
-        }
-
         List<Spot> spots = spotRepository.findNearbySpots(lat, lng, radiusKm, clampLimit(limit, 50));
         return spots.stream()
                 .map(spot -> {
