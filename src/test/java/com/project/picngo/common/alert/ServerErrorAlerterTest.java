@@ -168,6 +168,54 @@ class ServerErrorAlerterTest {
         assertThat(ServerErrorAlerter.summarize(null)).isEqualTo("(메시지 없음)");
     }
 
+    @Test
+    @DisplayName("WARN은 같은 종류가 10분 안에 5번째일 때 한 번만 알린다")
+    void warnSurgeAlertsOnceAtThreshold() {
+        for (int i = 1; i < ServerErrorAlerter.WARN_SURGE_THRESHOLD; i++) {
+            alerter.warn(warnEvent("신방공원"));
+        }
+        verifyNoInteractions(sender);
+
+        alerter.warn(warnEvent("경복궁"));          // 5번째: 값이 달라도 문구 틀이 같으면 같은 종류
+        alerter.warn(warnEvent("해운대"));          // 6번째: 이미 알렸으므로 다시 보내지 않는다
+        verify(sender, times(1)).send(eq(WEBHOOK), anyMap());
+    }
+
+    @Test
+    @DisplayName("10분이 지나면 WARN을 다시 센다 (드문 실패는 알리지 않는다)")
+    void warnSurgeWindowResets() {
+        for (int i = 0; i < ServerErrorAlerter.WARN_SURGE_THRESHOLD - 1; i++) {
+            alerter.warn(warnEvent("a"));
+        }
+        now.set(now.get().plus(Duration.ofMinutes(11)));
+        alerter.warn(warnEvent("b"));               // 새 구간의 1번째
+
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    @DisplayName("WARN 급증 알림은 노란색 '경고 급증'으로, 횟수를 함께 보낸다")
+    @SuppressWarnings("unchecked")
+    void warnSurgePayload() {
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+
+        for (int i = 0; i < ServerErrorAlerter.WARN_SURGE_THRESHOLD; i++) {
+            alerter.warn(warnEvent("신방공원"));
+        }
+
+        verify(sender).send(eq(WEBHOOK), payload.capture());
+        Map<String, Object> embed = ((List<Map<String, Object>>) payload.getValue().get("embeds")).get(0);
+        assertThat((String) embed.get("title")).startsWith("⚠️ 경고 급증");
+        assertThat(embed.get("fields").toString()).contains("10분 안에 5번");
+    }
+
+    private static ErrorLogEvent warnEvent(String keyword) {
+        return new ErrorLogEvent("com.project.picngo.external.TarRlteTarApiClient",
+                "[TarRlteTarApiClient] 연관 관광지 API 호출 실패 (비차단 폴백): keyword={}, error={}",
+                "[TarRlteTarApiClient] 연관 관광지 API 호출 실패 (비차단 폴백): keyword=" + keyword + ", error=400 Bad Request",
+                null, null, null, null, null);
+    }
+
     private static ErrorLogEvent event(Throwable e, String alertKey) {
         return new ErrorLogEvent(LOGGER, "실패", "실패", e, alertKey, null, null, null);
     }

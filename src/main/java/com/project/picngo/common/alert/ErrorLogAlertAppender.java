@@ -14,12 +14,18 @@ import java.util.Map;
  * <p>스케줄러·컨슈머는 대부분 예외를 안에서 잡고 log.error만 남긴다. 그래서 예외 처리기에 알림을 붙이는 것만으로는
  * 놓치는 곳이 많다. 대신 "최종 실패한 곳은 ERROR로 찍는다"는 규칙 하나로 모든 경로를 덮는다.
  * 중간 단계(재시도 중, 예외를 다시 던지는 곳)는 WARN으로 찍어 알림에서 빠지게 한다.
+ *
+ * <p>WARN도 넘기지만 한 줄씩 알리지는 않는다. 알리미가 같은 종류를 세다가 몰릴 때만 알린다.
+ * 예외 처리기의 4xx 경고는 넘기지 않는다. 잘못된 비밀번호 같은 사용자 실수가 흔해 몰림이 곧 장애가 아니다.
+ * 4xx는 API별 비율로 따로 본다.
  */
 public class ErrorLogAlertAppender extends AppenderBase<ILoggingEvent> {
 
     static final String APP_PACKAGE = "com.project.picngo.";
     // 알림 장치 자신의 로그는 다시 알림으로 보내지 않는다(무한 반복 방지).
     static final String ALERT_PACKAGE = "com.project.picngo.common.alert.";
+    // 클라이언트 오류(4xx) 경고를 남기는 곳. WARN 급증 집계에서 뺀다.
+    static final String CLIENT_ERROR_LOGGER = "com.project.picngo.common.exception.GlobalExceptionHandler";
 
     private final ServerErrorAlerter alerter;
 
@@ -29,24 +35,44 @@ public class ErrorLogAlertAppender extends AppenderBase<ILoggingEvent> {
 
     @Override
     protected void append(ILoggingEvent event) {
-        if (!shouldAlert(event)) {
+        boolean error = shouldAlert(event);
+        boolean warn = !error && shouldCountWarn(event);
+        if (!error && !warn) {
             return;
         }
         try {
-            Map<String, String> mdc = mdcOf(event);
-            alerter.alert(new ErrorLogEvent(
-                    event.getLoggerName(),
-                    event.getMessage(),
-                    event.getFormattedMessage(),
-                    throwableOf(event.getThrowableProxy()),
-                    mdc.get(AlertMdc.ALERT_KEY),
-                    mdc.get(AlertMdc.HTTP_METHOD),
-                    mdc.get(AlertMdc.HTTP_PATH),
-                    mdc.get(AlertMdc.HTTP_ROUTE)
-            ));
+            ErrorLogEvent errorLogEvent = toEvent(event);
+            if (error) {
+                alerter.alert(errorLogEvent);
+            } else {
+                alerter.warn(errorLogEvent);
+            }
         } catch (Exception ignored) {
             // 로그를 찍다가 알림 때문에 예외가 나면 안 된다. 여기서 다시 로그를 찍으면 반복될 수 있어 조용히 넘긴다.
         }
+    }
+
+    private static ErrorLogEvent toEvent(ILoggingEvent event) {
+        Map<String, String> mdc = mdcOf(event);
+        return new ErrorLogEvent(
+                event.getLoggerName(),
+                event.getMessage(),
+                event.getFormattedMessage(),
+                throwableOf(event.getThrowableProxy()),
+                mdc.get(AlertMdc.ALERT_KEY),
+                mdc.get(AlertMdc.HTTP_METHOD),
+                mdc.get(AlertMdc.HTTP_PATH),
+                mdc.get(AlertMdc.HTTP_ROUTE)
+        );
+    }
+
+    static boolean shouldCountWarn(ILoggingEvent event) {
+        String loggerName = event.getLoggerName();
+        return event.getLevel() == Level.WARN
+                && loggerName != null
+                && loggerName.startsWith(APP_PACKAGE)
+                && !loggerName.startsWith(ALERT_PACKAGE)
+                && !loggerName.equals(CLIENT_ERROR_LOGGER);
     }
 
     static boolean shouldAlert(ILoggingEvent event) {
