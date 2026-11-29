@@ -12,7 +12,9 @@ import com.project.picngo.common.exception.CustomException;
 import com.project.picngo.common.exception.code.AlbumErrorCode;
 import com.project.picngo.user.domain.User;
 import com.project.picngo.user.service.UserService;
+import com.project.picngo.common.util.AfterCommit;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +28,7 @@ import java.util.List;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 @Transactional(readOnly = true)
 public class AlbumService {
 
@@ -96,14 +99,15 @@ public class AlbumService {
         Album album = getAlbum(albumId);
         validateOwner(userId, album);
 
-        List<AlbumPhoto> photos = albumPhotoRepository.findAllByAlbum(album);
-
-        for(AlbumPhoto photo : photos){
-            imageStorageService.delete(photo.getImageUrl());
-        }
+        List<String> imageKeys = albumPhotoRepository.findAllByAlbum(album).stream()
+                .map(AlbumPhoto::getImageUrl)
+                .toList();
 
         albumPhotoRepository.deleteAllByAlbum(album);
         albumRepository.delete(album);
+
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        AfterCommit.run(() -> imageKeys.forEach(this::deleteImageQuietly));
     }
 
     // 앨범 사진 추가
@@ -157,8 +161,20 @@ public class AlbumService {
             throw new CustomException(AlbumErrorCode.ALBUM_ACCESS_DENIED);
         }
 
-        imageStorageService.delete(albumPhoto.getImageUrl());
+        String imageKey = albumPhoto.getImageUrl();
         albumPhotoRepository.delete(albumPhoto);
+
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        AfterCommit.run(() -> deleteImageQuietly(imageKey));
+    }
+
+    /** 지우기에 실패해도 사용자 동작은 성공이다. S3에 남은 사진은 경고 로그로 추적한다. */
+    private void deleteImageQuietly(String imageKey) {
+        try {
+            imageStorageService.delete(imageKey);
+        } catch (RuntimeException e) {
+            log.warn("앨범 사진 S3 삭제 실패. key={}", imageKey, e);
+        }
     }
 
     private Album getAlbum(Long albumId) {

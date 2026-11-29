@@ -273,4 +273,43 @@ class ImageUploadOutsideTransactionTest {
                 .isEqualTo(UserErrorCode.USER_NOT_FOUND);
         verify(imageStorageService).delete("new-key");
     }
+    // ---------- 앨범 사진 삭제 ----------
+
+    @Test
+    @DisplayName("앨범 사진 삭제: S3는 트랜잭션 안에서 지우지 않고 커밋 뒤에 지운다")
+    void albumPhotoDeletedFromStorageAfterCommit() {
+        User owner = mock(User.class);
+        given(owner.getId()).willReturn(USER_ID);
+        Album album = Album.create(owner, "앨범", SpotCategory.PARK, true);
+        org.springframework.test.util.ReflectionTestUtils.setField(album, "id", 3L);
+        AlbumPhoto photo = AlbumPhoto.create(album, "albums/3/a.jpg");
+        given(albumRepository.findById(3L)).willReturn(Optional.of(album));
+        given(albumPhotoRepository.findById(7L)).willReturn(Optional.of(photo));
+
+        transactionTemplate.executeWithoutResult(status -> {
+            albumService.deleteAlbumPhoto(USER_ID, 3L, 7L);
+            verify(imageStorageService, never()).delete(anyString());
+        });
+
+        verify(albumPhotoRepository).delete(photo);
+        verify(imageStorageService).delete("albums/3/a.jpg");
+    }
+
+    @Test
+    @DisplayName("앨범 사진 삭제: DB 삭제가 롤백되면 S3 사진은 지우지 않는다")
+    void albumPhotoKeptWhenRolledBack() {
+        User owner = mock(User.class);
+        given(owner.getId()).willReturn(USER_ID);
+        Album album = Album.create(owner, "앨범", SpotCategory.PARK, true);
+        org.springframework.test.util.ReflectionTestUtils.setField(album, "id", 3L);
+        given(albumRepository.findById(3L)).willReturn(Optional.of(album));
+        given(albumPhotoRepository.findById(7L)).willReturn(Optional.of(AlbumPhoto.create(album, "albums/3/a.jpg")));
+
+        transactionTemplate.executeWithoutResult(status -> {
+            albumService.deleteAlbumPhoto(USER_ID, 3L, 7L);
+            status.setRollbackOnly();
+        });
+
+        verify(imageStorageService, never()).delete(anyString());
+    }
 }

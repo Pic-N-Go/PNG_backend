@@ -17,6 +17,7 @@ import com.project.picngo.spot.repository.SpotRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
@@ -52,6 +53,11 @@ public class PhotogenicService {
     private final SeasonEventRepository seasonEventRepository;
     private final WeatherCacheService weatherCacheService;
 
+    /**
+     * 캐시가 없으면 기상청·대기질·일출일몰 API를 차례로 부른다(각 최대 몇 초).
+     * 그동안 DB 커넥션을 쥐지 않게 트랜잭션 밖에서 실행한다. DB 조회는 저장소 메서드의 짧은 트랜잭션으로 끝난다.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PhotogenicResponse calculate(Long spotId, LocalDate date, LocalTime time) {
         LocalDate resolvedDate = date != null ? date : LocalDate.now(KST);
         LocalTime resolvedTime = time != null ? time : LocalTime.now(KST);
