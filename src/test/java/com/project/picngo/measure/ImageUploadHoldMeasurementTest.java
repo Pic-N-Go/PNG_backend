@@ -1,6 +1,8 @@
 package com.project.picngo.measure;
 
 import com.project.picngo.album.domain.Album;
+import com.project.picngo.album.domain.AlbumPhoto;
+import com.project.picngo.album.repository.AlbumPhotoRepository;
 import com.project.picngo.album.repository.AlbumRepository;
 import com.project.picngo.auth.service.JwtTokenProvider;
 import com.project.picngo.common.domain.SpotCategory;
@@ -53,6 +55,7 @@ import java.util.function.IntFunction;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
 
 /**
  * 사진을 올리는 API(리뷰 작성·앨범 사진 추가·공모전 출품·프로필 사진)가 업로드 동안 DB 커넥션을 쥐는지 측정한다.
@@ -71,6 +74,10 @@ import static org.mockito.BDDMockito.given;
  * $env:IMAGE_UPLOAD_MEASURE="true"; $env:LABEL="before"; ./gradlew test --tests "*ImageUploadHoldMeasurementTest" --rerun
  * </pre>
  * 결과는 콘솔과 {@code build/measure/image-upload-{LABEL}.txt}에 남는다. {@code TARGETS=review,album}처럼 골라 돌릴 수 있다.
+ *
+ * <p>사진 삭제도 잴 수 있다. 가짜 S3의 {@code delete}도 같은 시간만큼 늦게 끝난다.
+ * {@code postDelete}는 커밋 뒤에 S3를 지우는 게시글 삭제, {@code albumPhotoDelete}는 앨범 사진 삭제다.
+ * 기본 대상에는 들어 있지 않다: {@code TARGETS=postDelete,albumPhotoDelete}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -99,6 +106,7 @@ class ImageUploadHoldMeasurementTest {
     @Autowired SpotRepository spotRepository;
     @Autowired UserRepository userRepository;
     @Autowired AlbumRepository albumRepository;
+    @Autowired AlbumPhotoRepository albumPhotoRepository;
     @Autowired ContestRepository contestRepository;
     @Autowired JwtTokenProvider jwtTokenProvider;
     @Autowired DataSource dataSource;
@@ -106,6 +114,7 @@ class ImageUploadHoldMeasurementTest {
 
     private final AtomicInteger uploadDelay = new AtomicInteger(0);
     private final AtomicInteger uploads = new AtomicInteger();
+    private final AtomicInteger deletes = new AtomicInteger();
     private HttpClient http;
 
     /** 요청 하나를 보내는 방법. 인자는 요청 순번(대상마다 다른 스팟을 쓰는 데 쓴다). */
@@ -121,6 +130,11 @@ class ImageUploadHoldMeasurementTest {
             return new ImageUploadResult(key, "https://s3.example/" + key);
         });
         given(imageStorageService.getPresignedUrl(anyString())).willReturn("https://s3.example/presigned");
+        willAnswer(invocation -> {
+            deletes.incrementAndGet();
+            sleep(uploadDelay.get());
+            return null;
+        }).given(imageStorageService).delete(anyString());
 
         http = HttpClient.newBuilder()
                 .executor(Executors.newVirtualThreadPerTaskExecutor())
@@ -141,7 +155,7 @@ class ImageUploadHoldMeasurementTest {
             // 예열: 지연 없이 한 번 보내 첫 호출 비용을 뺀다.
             uploadDelay.set(0);
             int warmStatus = target.send().apply(-1).statusCode();
-            if (warmStatus != target.successStatus()) {
+            if (warmStatus / 100 != 2) {
                 throw new IllegalStateException(name + " 예열 요청이 " + warmStatus + "로 실패했다");
             }
             report.append(measure(target, victim));
@@ -153,6 +167,7 @@ class ImageUploadHoldMeasurementTest {
     }
 
     private Target prepare(String name) {
+        uploadDelay.set(0); // 준비 단계(글 작성 등)는 지연 없이
         User user = user(name);
         String token = jwtTokenProvider.createAccessToken(user);
         int total = SECONDS * RPS + 1;
@@ -186,6 +201,28 @@ class ImageUploadHoldMeasurementTest {
                 return new Target(name, "PATCH /users/me/profile-image", 200, i -> multipart(
                         "/users/me/profile-image", "PATCH", token, null, "image"));
             }
+            case "postDelete" -> {
+                // 지울 글을 미리 만든다. 0번은 예열용.
+                String json = """
+                        {"content":"측정용 글","shootingTime":"05:30:00","weather":"CLEAR","tags":[],
+                         "technicalExifConsent":"DECLINED","locationExifConsent":"DECLINED"}""";
+                List<Long> postIds = new ArrayList<>();
+                for (int i = 0; i <= total; i++) {
+                    String body = multipart("/posts", "POST", token, json, "images").body();
+                    postIds.add(Long.parseLong(body.replaceAll("(?s).*?\"id\":(\\d+).*", "$1")));
+                }
+                return new Target(name, "DELETE /posts/{id}", 204, i -> request(
+                        "/posts/" + postIds.get(i + 1), "DELETE", token));
+            }
+            case "albumPhotoDelete" -> {
+                Album album = albumRepository.save(Album.create(user, "측정 앨범", SpotCategory.PARK, true));
+                List<Long> photoIds = new ArrayList<>();
+                for (int i = 0; i <= total; i++) {
+                    photoIds.add(albumPhotoRepository.save(AlbumPhoto.create(album, "albums/" + album.getId() + "/" + i + ".jpg")).getId());
+                }
+                return new Target(name, "DELETE /users/me/albums/{id}/photos/{photoId}", 200, i -> request(
+                        "/users/me/albums/" + album.getId() + "/photos/" + photoIds.get(i + 1), "DELETE", token));
+            }
             default -> throw new IllegalArgumentException("알 수 없는 대상: " + name);
         }
     }
@@ -193,6 +230,7 @@ class ImageUploadHoldMeasurementTest {
     private String measure(Target target, URI victim) throws Exception {
         uploadDelay.set(DELAY_MS);
         uploads.set(0);
+        deletes.set(0);
         HikariPoolMXBean pool = dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean();
         List<Long> latency = Collections.synchronizedList(new ArrayList<>());
         AtomicInteger errors = new AtomicInteger();
@@ -243,11 +281,11 @@ class ImageUploadHoldMeasurementTest {
         long pendingSamples = poolSamples.stream().filter(s -> s[1] > 0).count();
         return String.format("""
                 [%s] %s
-                  처리 %d건, 실패 %d건, 응답 p50 %dms / 최대 %dms, 업로드 호출 %d건
+                  처리 %d건, 실패 %d건, 응답 p50 %dms / 최대 %dms, S3 업로드 %d건·삭제 %d건
                   사진 목록(DB만) 요청 %d건, 실패 %d건, 응답 p50 %dms / p99 %dms / 최대 %dms
                   커넥션 사용 중 최대 %d/10, 대기 최대 %d명, 대기자가 있던 시간 %.0f%%
                 """, target.name(), target.endpoint(),
-                sorted.size(), errors.get(), pct(sorted, 50), last(sorted), uploads.get(),
+                sorted.size(), errors.get(), pct(sorted, 50), last(sorted), uploads.get(), deletes.get(),
                 victimLatency.size(), victimFailures, pct(victimLatency, 50), pct(victimLatency, 99), last(victimLatency),
                 maxActive, maxPending, poolSamples.isEmpty() ? 0 : 100.0 * pendingSamples / poolSamples.size());
     }
@@ -283,6 +321,19 @@ class ImageUploadHoldMeasurementTest {
                     .header("Content-Type", "multipart/form-data; boundary=" + BOUNDARY)
                     .timeout(Duration.ofSeconds(60))
                     .method(method, HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))
+                    .build();
+            return http.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private HttpResponse<String> request(String path, String method, String token) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(uri(path))
+                    .header("Authorization", "Bearer " + token)
+                    .timeout(Duration.ofSeconds(60))
+                    .method(method, HttpRequest.BodyPublishers.noBody())
                     .build();
             return http.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (Exception e) {

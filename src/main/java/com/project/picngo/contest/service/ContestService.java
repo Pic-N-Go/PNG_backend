@@ -49,6 +49,7 @@ import com.project.picngo.spot.domain.Spot;
 import com.project.picngo.spot.repository.SpotRepository;
 import com.project.picngo.user.domain.User;
 import com.project.picngo.user.repository.UserRepository;
+import com.project.picngo.common.util.AfterCommit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -440,8 +441,11 @@ public class ContestService {
         contestVoteRepository.deleteAllByEntry(entry);
         rankingSnapshotRepository.deleteAllByEntry(entry);
         contestReportRepository.deleteAllByEntry(entry);
-        imageStorageService.delete(entry.getPhotoUrl());
         contestEntryRepository.delete(entry);
+
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        String photoKey = entry.getPhotoUrl();
+        AfterCommit.run(() -> deleteThemeImageQuietly(photoKey, "출품작 사진 S3 삭제 실패"));
     }
 
     // 출품작 투표
@@ -1244,11 +1248,13 @@ public class ContestService {
         rankingSnapshotRepository.deleteAllByEntry(entry);
         contestReportRepository.deleteAllByEntry(entry);
 
-        if (entry.getPhotoUrl() != null) {
-            imageStorageService.delete(entry.getPhotoUrl());
-        }
-
         contestEntryRepository.delete(entry);
+
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        String photoKey = entry.getPhotoUrl();
+        if (photoKey != null) {
+            AfterCommit.run(() -> deleteThemeImageQuietly(photoKey, "출품작 사진 S3 삭제 실패"));
+        }
     }
 
     // 관리자용 전체 신고 내역 조회

@@ -986,7 +986,11 @@ public class SpotService {
 
     /**
      * 한국관광공사 TatsCnctrRateService 기반 스팟의 향후 30일간 관광객 집중률(혼잡도)을 조회합니다.
+     *
+     * <p>캐시가 없으면 관광공사 API를 부른다. 그동안 DB 커넥션을 쥐지 않게 트랜잭션 밖에서 실행한다.
+     * 스팟 조회는 저장소 메서드의 짧은 트랜잭션으로 끝난다.
      */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SpotCongestionResponse getSpotCongestion(Long spotId, @Nullable LocalDate targetDate) {
         Spot spot = spotRepository.findById(spotId)
                 .orElseThrow(() -> new CustomException(SpotErrorCode.SPOT_NOT_FOUND));

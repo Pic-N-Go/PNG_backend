@@ -16,7 +16,9 @@ import com.project.picngo.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -42,7 +44,11 @@ public class SpotAlertService {
     private final SpotRepository spotRepository;
     private final NotificationSettingRepository notificationSettingRepository;
     private final WeatherMatchService weatherMatchService;
+    private final TransactionTemplate transactionTemplate;
 
+    // 응답을 만들 때(convertToResponse) 스팟마다 날씨 예보를 붙인다. 캐시가 없으면 기상청 API를 부르므로
+    // 그동안 DB 커넥션을 쥐지 않게 트랜잭션 밖에서 실행한다. DB 조회는 저장소 메서드의 짧은 트랜잭션으로 끝난다.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<SpotAlertSettingResponse> getSpotAlerts(Long userId) {
         validateUserExists(userId);
         return spotAlertRepository.findAllByUserId(userId).stream()
@@ -50,6 +56,7 @@ public class SpotAlertService {
                 .collect(Collectors.toList());
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SpotAlertSettingResponse getSpotAlertDetail(Long userId, Long spotId) {
         validateUserExists(userId);
         SpotAlert spotAlert = spotAlertRepository.findByUserIdAndSpotId(userId, spotId)
@@ -70,27 +77,30 @@ public class SpotAlertService {
         return convertToResponse(spotAlert);
     }
 
-    @Transactional
+    // 설정 저장만 트랜잭션으로 묶고, 날씨 예보를 붙이는 응답 만들기는 커밋 뒤에 한다(위 조회와 같은 이유).
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SpotAlertSettingResponse updateSpotAlertSettings(Long userId, Long spotId, SpotAlertSettingUpdateRequest request) {
-        validateUserExists(userId);
-        validateAlertTimingDays(request.alertTimingDays());
+        SpotAlert saved = transactionTemplate.execute(status -> {
+            validateUserExists(userId);
+            validateAlertTimingDays(request.alertTimingDays());
 
-        SpotAlert spotAlert = spotAlertRepository.findByUserIdAndSpotId(userId, spotId)
-                .orElseGet(() -> SpotAlert.builder()
-                        .userId(userId)
-                        .spotId(spotId)
-                        .build());
-        
-        spotAlert.updateSettings(
-                request.memo(),
-                request.weatherConditions(),
-                request.timeConditions(),
-                request.airQualityCondition(),
-                request.alertTimingDays(),
-                request.isAlertEnabled()
-        );
+            SpotAlert spotAlert = spotAlertRepository.findByUserIdAndSpotId(userId, spotId)
+                    .orElseGet(() -> SpotAlert.builder()
+                            .userId(userId)
+                            .spotId(spotId)
+                            .build());
 
-        SpotAlert saved = spotAlertRepository.save(spotAlert);
+            spotAlert.updateSettings(
+                    request.memo(),
+                    request.weatherConditions(),
+                    request.timeConditions(),
+                    request.airQualityCondition(),
+                    request.alertTimingDays(),
+                    request.isAlertEnabled()
+            );
+
+            return spotAlertRepository.save(spotAlert);
+        });
         return convertToResponse(saved);
     }
 

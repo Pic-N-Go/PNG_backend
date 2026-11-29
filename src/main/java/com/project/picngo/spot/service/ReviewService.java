@@ -21,6 +21,7 @@ import com.project.picngo.spot.repository.ReviewRepository;
 import com.project.picngo.spot.repository.SpotRepository;
 import com.project.picngo.user.domain.User;
 import com.project.picngo.user.repository.UserRepository;
+import com.project.picngo.common.util.AfterCommit;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import lombok.extern.slf4j.Slf4j;
@@ -340,7 +341,9 @@ public class ReviewService {
         reviewPhotoRepository.delete(photo);
         reviewPhotoRepository.flush();
 
-        deleteUploadedImages(List.of(photo.getObjectKey()));
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        List<String> photoKeys = List.of(photo.getObjectKey());
+        AfterCommit.run(() -> deleteUploadedImages(photoKeys));
     }
 
     @Transactional
@@ -355,7 +358,8 @@ public class ReviewService {
         reviewRepository.delete(review);
         reviewRepository.flush();
 
-        deleteUploadedImages(photoKeys);
+        // S3는 커밋 뒤에 지운다(AfterCommit 설명 참고).
+        AfterCommit.run(() -> deleteUploadedImages(photoKeys));
 
         updateSpotReviewStats(spot);
     }
