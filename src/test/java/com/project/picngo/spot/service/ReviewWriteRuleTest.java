@@ -19,6 +19,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.project.picngo.support.NoOpTransactionManager;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDate;
@@ -49,6 +52,9 @@ class ReviewWriteRuleTest {
     @Mock private SpotRepository spotRepository;
     @Mock private UserRepository userRepository;
     @Mock private ImageStorageService imageStorageService;
+
+    // 콜백을 실제로 실행하는 트랜잭션 템플릿. 콜백 안에서는 "트랜잭션 중"으로 보인다.
+    @Spy TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
     @InjectMocks private ReviewService reviewService;
 
@@ -89,7 +95,7 @@ class ReviewWriteRuleTest {
     @Test
     @DisplayName("같은 스팟에 이미 리뷰가 있으면 작성이 거부된다 (스팟당 1인 1리뷰)")
     void rejectsSecondReviewOnSameSpot() {
-        given(spotRepository.findById(SPOT_ID)).willReturn(Optional.of(mock(Spot.class)));
+        given(spotRepository.existsById(SPOT_ID)).willReturn(true);
         given(reviewRepository.existsBySpotIdAndUserId(SPOT_ID, USER_ID)).willReturn(true);
 
         assertThatThrownBy(() -> reviewService.createReview(USER_ID, SPOT_ID, request(5), List.of()))
@@ -101,6 +107,7 @@ class ReviewWriteRuleTest {
     @Test
     @DisplayName("앱 레벨 검사를 통과해도 DB 유니크 제약 위반이면 409로 변환된다 (동시 요청)")
     void convertsUniqueViolationToConflict() {
+        given(spotRepository.existsById(SPOT_ID)).willReturn(true);
         given(spotRepository.findById(SPOT_ID)).willReturn(Optional.of(mock(Spot.class)));
         given(reviewRepository.existsBySpotIdAndUserId(SPOT_ID, USER_ID)).willReturn(false);
         given(reviewRepository.saveAndFlush(any(Review.class)))

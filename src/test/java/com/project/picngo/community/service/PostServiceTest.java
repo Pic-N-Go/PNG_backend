@@ -33,9 +33,7 @@ import org.mockito.Mock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.AbstractPlatformTransactionManager;
-import org.springframework.transaction.support.DefaultTransactionStatus;
+import com.project.picngo.support.NoOpTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.data.domain.PageImpl;
@@ -57,12 +55,6 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class PostServiceTest {
 
-    static class NoOpTransactionManager extends AbstractPlatformTransactionManager {
-        @Override protected Object doGetTransaction() { return new Object(); }
-        @Override protected void doBegin(Object transaction, TransactionDefinition definition) { }
-        @Override protected void doCommit(DefaultTransactionStatus status) { }
-        @Override protected void doRollback(DefaultTransactionStatus status) { }
-    }
 
     @Mock PostRepository postRepository;
     @Mock PostImageRepository imageRepository;
