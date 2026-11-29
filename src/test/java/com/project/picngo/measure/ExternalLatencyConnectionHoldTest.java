@@ -70,7 +70,7 @@ class ExternalLatencyConnectionHoldTest {
     private static final int SECONDS = intEnv("LOAD_SECONDS", 20);
     private static final String LABEL = System.getenv().getOrDefault("LABEL", "run");
     private static final String OSIV = System.getenv().getOrDefault("OSIV", "true");
-    /** nearby: GET /spots/nearby (TourAPI) / related: GET /spots/{id}/related (연관 관광지 API) */
+    /** nearby: GET /spots/nearby (TourAPI) / related: GET /spots/{id}/related (연관 관광지 API) / semantic: GET /spots/search (OpenAI 임베딩) */
     private static final String TARGET = System.getenv().getOrDefault("TARGET", "nearby");
     private static final int VICTIM_INTERVAL_MS = 200;
 
@@ -87,6 +87,9 @@ class ExternalLatencyConnectionHoldTest {
                {"rlteTatsNm":"연관 명소 C","rlteRank":"3","rlteCtgryLclsNm":"관광지"}]},
              "numOfRows":3,"pageNo":1,"totalCount":3}}}""";
 
+    private static final String EMBEDDING_RESPONSE = """
+            {"data":[{"embedding":[0.1,0.2,0.3]}]}""";
+
     static HttpServer fakeTourApi;
     static final AtomicInteger externalCalls = new AtomicInteger();
 
@@ -101,7 +104,10 @@ class ExternalLatencyConnectionHoldTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            String json = exchange.getRequestURI().getPath().contains("searchKeyword1") ? RELATED_RESPONSE : EMPTY_TOUR_RESPONSE;
+            String path = exchange.getRequestURI().getPath();
+            String json = path.contains("searchKeyword1") ? RELATED_RESPONSE
+                    : path.contains("embeddings") ? EMBEDDING_RESPONSE
+                    : EMPTY_TOUR_RESPONSE;
             byte[] body = json.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -113,6 +119,10 @@ class ExternalLatencyConnectionHoldTest {
         registry.add("tour.api.base-url", () -> "http://127.0.0.1:" + fakeTourApi.getAddress().getPort());
         registry.add("tar-rlte-tar.api.base-url", () -> "http://127.0.0.1:" + fakeTourApi.getAddress().getPort());
         registry.add("tar-rlte-tar.api.key", () -> "measure-key"); // 키가 비면 클라이언트가 외부를 부르지 않는다
+        // 시맨틱 검색: 운영처럼 켜고, OpenAI 대신 가짜 서버로 보낸다.
+        registry.add("picngo.search.semantic-fallback", () -> "true");
+        registry.add("picngo.embedding.api-key", () -> "measure-key");
+        registry.add("picngo.embedding.base-url", () -> "http://127.0.0.1:" + fakeTourApi.getAddress().getPort() + "/embeddings");
         // 운영 기본값과 같게 둔다(application.yaml에 따로 설정이 없다).
         registry.add("spring.datasource.hikari.maximum-pool-size", () -> "10");
         registry.add("spring.datasource.hikari.connection-timeout", () -> "30000");
@@ -164,6 +174,12 @@ class ExternalLatencyConnectionHoldTest {
                         .latitude(37.5796).longitude(126.9770)
                         .source(SpotSource.TOUR_API).status(SpotStatus.APPROVED).build());
                 targets.add(URI.create("http://127.0.0.1:" + port + "/spots/" + s.getId() + "/related?limit=10"));
+            }
+        } else if ("semantic".equals(TARGET)) {
+            // 앞 4단계(기본·띄어쓰기 무시·비슷한 글자·오타)에서 0건이어야 5단계 시맨틱까지 간다.
+            // 어떤 스팟 이름과도 겹치지 않고 테마 키워드도 아닌 검색어를 요청마다 다르게 쓴다.
+            for (int i = 0; i <= SECONDS * NEARBY_RPS + 1; i++) {
+                targets.add(URI.create("http://127.0.0.1:" + port + "/spots/search?keyword=zqxwvmeasure" + i));
             }
         } else {
             targets.add(URI.create("http://127.0.0.1:" + port + "/spots/nearby?lat=37.5796&lng=126.9770&radiusKm=5&limit=20"));
@@ -249,7 +265,9 @@ class ExternalLatencyConnectionHoldTest {
                   사용 중 최대 %d/10, 대기 최대 %d명, 대기자가 있던 시간 %.0f%%
                 """,
                 LABEL, DELAY_MS, NEARBY_RPS, SECONDS, OSIV, System.getenv().getOrDefault("EXTRA_PROPS", ""), LocalDateTime.now().withNano(0),
-                "related".equals(TARGET) ? "GET /spots/{id}/related (요청마다 다른 스팟)" : "GET /spots/nearby",
+                "related".equals(TARGET) ? "GET /spots/{id}/related (요청마다 다른 스팟)"
+                        : "semantic".equals(TARGET) ? "GET /spots/search (시맨틱 단계까지, 요청마다 다른 검색어)"
+                        : "GET /spots/nearby",
                 nearbySorted.size(), nearbySorted.size() / (double) SECONDS, nearbyErrors,
                 pct(nearbySorted, 50), pct(nearbySorted, 95), last(nearbySorted),
                 externalCalls.get(),
