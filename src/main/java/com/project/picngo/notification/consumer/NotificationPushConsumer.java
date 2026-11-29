@@ -38,7 +38,7 @@ public class NotificationPushConsumer {
 
     // 재시도 전 1초를 기다리는 동안 그 컨슈머는 다음 메시지를 못 꺼낸다.
     // 컨슈머가 1개면 일시 장애 때 뒤의 알림까지 밀린다(50건 측정: 1개 51.6초 → 5개 10.9초).
-    @RabbitListener(queues = {RabbitMQConfig.QUEUE_NAME, RabbitMQConfig.LEGACY_QUEUE_NAME}, concurrency = "5")
+    @RabbitListener(queues = RabbitMQConfig.QUEUE_NAME, concurrency = "5")
     public void consumePushEvent(NotificationPushDto dto) {
         log.info("[RabbitMQ Consumer] Received async push event (userId: {}, type: {})", dto.userId(), dto.type());
 
