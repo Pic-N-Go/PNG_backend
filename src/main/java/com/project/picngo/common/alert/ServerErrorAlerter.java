@@ -27,6 +27,11 @@ import java.util.concurrent.Executor;
  *   <li>전송은 별도 스레드에서 한다. 알림이 늦거나 실패해도 원래 작업은 바뀌지 않는다.</li>
  *   <li>웹훅 URL이 없으면(로컬·테스트) 아무것도 하지 않는다. 운영 프로필에서만 값이 들어간다.</li>
  * </ul>
+ *
+ * <p>WARN은 한 줄씩 알리지 않는다. 외부 API가 어쩌다 한 번 실패하는 것은 흔하고, 그때마다 알리면 아무도 안 본다.
+ * 대신 같은 지문의 WARN이 10분 안에 {@value #WARN_SURGE_THRESHOLD}번 쌓이면 "경고 급증"으로 한 번 알린다.
+ * 매번 실패하는 고장(예: 한글 검색어를 인코딩하지 않아 관광공사 API가 항상 400)은 WARN만 남고 대체 동작으로
+ * 넘어가 두 달 넘게 묻혀 있었다. 이런 "조용한 고장"을 잡기 위한 것이다.
  */
 @Slf4j
 @Component
@@ -37,6 +42,9 @@ public class ServerErrorAlerter {
     // 기억하는 지문 수의 상한. 넘으면 10분이 지난 것부터 비운다.
     static final int MAX_TRACKED_FINGERPRINTS = 1_000;
     private static final int DISCORD_RED = 0xE5484D;
+    private static final int DISCORD_YELLOW = 0xF5A524;
+    /** 같은 지문의 WARN이 10분 안에 이만큼 쌓이면 알린다. 사용자가 적은 지금 기준으로 낮게 잡았다. */
+    static final int WARN_SURGE_THRESHOLD = 5;
 
     private final String webhookUrl;
     private final String environment;
@@ -46,6 +54,11 @@ public class ServerErrorAlerter {
     private final Executor executor;
     private final Clock clock;
     private final Map<String, Instant> lastSentAt = new ConcurrentHashMap<>();
+    private final Map<String, WarnWindow> warnWindows = new ConcurrentHashMap<>();
+
+    /** WARN을 세는 10분 구간. 구간이 끝나면 처음부터 다시 센다. */
+    private record WarnWindow(Instant start, int count) {
+    }
 
     @Autowired
     public ServerErrorAlerter(
@@ -95,6 +108,41 @@ public class ServerErrorAlerter {
         }
     }
 
+    /**
+     * WARN을 센다. 같은 지문이 10분 안에 {@value #WARN_SURGE_THRESHOLD}번째가 되는 순간 한 번만 알린다.
+     * 10분 구간이 끝나면 다시 센다. 계속 실패하면 10분에 한 번씩 알림이 간다.
+     */
+    public void warn(ErrorLogEvent event) {
+        if (!isEnabled()) {
+            return;
+        }
+        try {
+            ErrorFingerprint fingerprint = ErrorFingerprint.from(event);
+            Instant now = clock.instant();
+            if (!reachesSurgeThreshold(fingerprint.hash(), now)) {
+                return;
+            }
+            Map<String, Object> payload = buildPayload(event, fingerprint, now, WARN_SURGE_THRESHOLD);
+            executor.execute(() -> sender.send(webhookUrl, payload));
+        } catch (Exception alertFailure) {
+            log.warn("경고 급증 알림 처리 실패 ({})", alertFailure.getClass().getSimpleName());
+        }
+    }
+
+    private boolean reachesSurgeThreshold(String hash, Instant now) {
+        Instant windowStart = now.minus(DEDUPE_WINDOW);
+        if (warnWindows.size() >= MAX_TRACKED_FINGERPRINTS) {
+            warnWindows.values().removeIf(window -> window.start().isBefore(windowStart));
+        }
+        WarnWindow updated = warnWindows.compute(hash, (key, window) -> {
+            if (window == null || window.start().isBefore(windowStart)) {
+                return new WarnWindow(now, 1);
+            }
+            return new WarnWindow(window.start(), window.count() + 1);
+        });
+        return updated.count() == WARN_SURGE_THRESHOLD;
+    }
+
     private boolean isFirstInWindow(String hash, Instant now) {
         Instant windowStart = now.minus(DEDUPE_WINDOW);
         if (lastSentAt.size() >= MAX_TRACKED_FINGERPRINTS) {
@@ -112,6 +160,11 @@ public class ServerErrorAlerter {
     }
 
     Map<String, Object> buildPayload(ErrorLogEvent event, ErrorFingerprint fingerprint, Instant occurredAt) {
+        return buildPayload(event, fingerprint, occurredAt, null);
+    }
+
+    /** {@code surgeCount}가 있으면 WARN 급증 알림(노란색), 없으면 ERROR 알림(빨간색)이다. */
+    Map<String, Object> buildPayload(ErrorLogEvent event, ErrorFingerprint fingerprint, Instant occurredAt, Integer surgeCount) {
         StringBuilder description = new StringBuilder()
                 .append("**위치** `").append(fingerprint.location()).append("`\n");
         if (event.httpMethod() != null && event.httpPath() != null) {
@@ -134,15 +187,20 @@ public class ServerErrorAlerter {
         if (fingerprint.rootCauseType() != null && !fingerprint.rootCauseType().equals(fingerprint.title())) {
             fields.add(field("근본 원인", fingerprint.rootCauseType()));
         }
+        if (surgeCount != null) {
+            fields.add(field("횟수", DEDUPE_WINDOW.toMinutes() + "분 안에 " + surgeCount + "번"));
+        }
         fields.add(field("지문", "`" + fingerprint.hash() + "`"));
         fields.add(field("환경", environment));
 
         Map<String, Object> embed = new LinkedHashMap<>();
-        embed.put("title", "🔥 서버 에러 · " + fingerprint.title());
+        embed.put("title", (surgeCount == null ? "🔥 서버 에러 · " : "⚠️ 경고 급증 · ") + fingerprint.title());
         embed.put("description", description.toString());
-        embed.put("color", DISCORD_RED);
+        embed.put("color", surgeCount == null ? DISCORD_RED : DISCORD_YELLOW);
         embed.put("fields", fields);
-        embed.put("footer", Map.of("text", "같은 에러는 " + DEDUPE_WINDOW.toMinutes() + "분 동안 다시 보내지 않습니다"));
+        embed.put("footer", Map.of("text", surgeCount == null
+                ? "같은 에러는 " + DEDUPE_WINDOW.toMinutes() + "분 동안 다시 보내지 않습니다"
+                : "같은 경고가 " + DEDUPE_WINDOW.toMinutes() + "분 안에 " + surgeCount + "번 쌓이면 알립니다"));
         // 디스코드가 보는 사람의 시간대로 표시한다.
         embed.put("timestamp", occurredAt.toString());
         return Map.of("embeds", List.of(embed));
