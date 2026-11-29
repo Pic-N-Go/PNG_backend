@@ -19,6 +19,7 @@ import java.time.Duration;
  * 자동 재발송은 하지 않는다. 골든아워·날씨 알림은 늦게 가면 의미가 없기 때문이다.
  *
  * <p>큐의 인자(DLX 등)는 만든 뒤 바꿀 수 없어서 v2 큐를 새로 만들었다.
+ * 이전 큐(notification.push.queue)는 v1.1.0 배포 후 비어 있음을 확인하고 지웠다.
  */
 @Configuration
 public class RabbitMQConfig {
@@ -31,12 +32,6 @@ public class RabbitMQConfig {
     public static final String DEAD_LETTER_ROUTING_KEY = "notification.push.v2.dead";
     public static final String DEAD_LETTER_QUEUE_NAME = "notification.push.v2.dlq";
     public static final String DEAD_LETTER_ALERT_QUEUE_NAME = "notification.push.v2.dlq.alert";
-
-    /**
-     * 이전 큐. 배포 직전에 쌓인 메시지를 마저 처리하려고 한 릴리스 동안만 남긴다.
-     * 새 메시지는 v2로만 간다. 다음 릴리스에서 지운다.
-     */
-    public static final String LEGACY_QUEUE_NAME = "notification.push.queue";
 
     private static final Duration DEAD_LETTER_RETENTION = Duration.ofDays(7);
 
@@ -87,11 +82,6 @@ public class RabbitMQConfig {
                                                       DirectExchange notificationDeadLetterExchange) {
         return BindingBuilder.bind(notificationDeadLetterAlertQueue)
                 .to(notificationDeadLetterExchange).with(DEAD_LETTER_ROUTING_KEY);
-    }
-
-    @Bean
-    public Queue legacyNotificationQueue() {
-        return QueueBuilder.durable(LEGACY_QUEUE_NAME).build();
     }
 
     @Bean
