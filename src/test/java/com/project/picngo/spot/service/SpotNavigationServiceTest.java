@@ -14,6 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.project.picngo.support.NoOpTransactionManager;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,6 +33,10 @@ class SpotNavigationServiceTest {
     private SpotAccessPointRepository spotAccessPointRepository;
     @Mock
     private SpotRepository spotRepository;
+
+    // 콜백을 실제로 실행하는 트랜잭션 템플릿. 콜백 안에서는 "트랜잭션 중"으로 보인다.
+    @Spy
+    private TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
     @InjectMocks
     private SpotNavigationService spotNavigationService;
@@ -193,5 +201,29 @@ class SpotNavigationServiceTest {
         verify(kakaoLocalSearchClient, times(2))
                 .searchNearbyPlace(anyString(), anyDouble(), anyDouble(), anyInt());
         verify(spotRepository, times(1)).save(spot);
+    }
+    @Test
+    @DisplayName("카카오 장소 검색은 트랜잭션 밖에서, 결과 저장은 트랜잭션 안에서 한다")
+    void testCorrectSpotNavigation_SearchesOutsideTransaction() {
+        Spot spot = Spot.builder()
+                .name("한라산 백록담")
+                .address("제주 서귀포시 토평동")
+                .latitude(33.3617)
+                .longitude(126.5382)
+                .build();
+        java.util.List<String> calls = new java.util.ArrayList<>();
+        when(kakaoLocalSearchClient.searchNearbyPlace(anyString(), anyDouble(), anyDouble(), anyInt()))
+                .thenAnswer(invocation -> {
+                    calls.add("search tx=" + TransactionSynchronizationManager.isActualTransactionActive());
+                    return PlaceSearchResult.found(new Coordinate(33.3650, 126.5400, "한라산 성판악 주차장"));
+                });
+        when(spotAccessPointRepository.save(any())).thenAnswer(invocation -> {
+            calls.add("saveAccessPoint tx=" + TransactionSynchronizationManager.isActualTransactionActive());
+            return invocation.getArgument(0);
+        });
+
+        spotNavigationService.correctSpotNavigation(spot);
+
+        assertThat(calls).containsExactly("search tx=false", "saveAccessPoint tx=true");
     }
 }

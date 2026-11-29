@@ -12,7 +12,9 @@ import com.project.picngo.spot.repository.SpotRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 
@@ -29,11 +31,16 @@ public class SpotNavigationService {
     private final KakaoLocalSearchClient kakaoLocalSearchClient;
     private final SpotAccessPointRepository spotAccessPointRepository;
     private final SpotRepository spotRepository;
+    private final TransactionTemplate transactionTemplate;
 
     /**
      * 카카오 길찾기에서 비도로 탐색 실패(result_code == 102/103)가 감지되었을 때 온디맨드로 주차장 좌표를 탐색 및 보정
+     *
+     * <p>카카오 장소 검색은 트랜잭션 밖에서 하고, 결과 저장만 짧은 트랜잭션으로 묶는다.
+     * 검색은 한 번에 최대 3초, 스팟마다 두 번까지 한다. 그동안 DB 커넥션을 쥐고 있으면
+     * 코스 저장이 몰릴 때 DB만 쓰는 다른 API까지 커넥션을 기다린다.
      */
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Coordinate correctSpotNavigation(Spot spot) {
         if (spot == null) return null;
 
@@ -43,8 +50,10 @@ public class SpotNavigationService {
             log.info("🟢 [기존 보정 주차장 좌표 활용] spotId: {}, 주차장명: {} ({},{})",
                     spot.getId(), ap.getLabel(), ap.getLatitude(), ap.getLongitude());
             if (spot.getAccessType() != AccessType.NEEDS_ENTRANCE) {
-                spot.updateAccessType(AccessType.NEEDS_ENTRANCE);
-                spotRepository.save(spot);
+                transactionTemplate.executeWithoutResult(status -> {
+                    spot.updateAccessType(AccessType.NEEDS_ENTRANCE);
+                    spotRepository.save(spot);
+                });
             }
             return new Coordinate(ap.getLatitude(), ap.getLongitude(), ap.getLabel());
         }
@@ -56,7 +65,7 @@ public class SpotNavigationService {
 
         log.warn("⚠️ [비도로 스팟 탐색 보정 시작] spotId: {}, 스팟명: {}", spot.getId(), spot.getName());
 
-        // 2. "{스팟명} 주차장" -> "{스팟명} 매표소" 순으로 탐색
+        // 2. "{스팟명} 주차장" -> "{스팟명} 매표소" 순으로 탐색 (트랜잭션 밖)
         PlaceSearchResult searchResult = searchAccessPoint(spot);
 
         // 3. 호출 자체가 실패한 경우에는 상태를 바꾸지 않는다.
@@ -72,19 +81,21 @@ public class SpotNavigationService {
         if (searchResult.isFound()) {
             Coordinate candidate = searchResult.place();
 
-            SpotAccessPoint accessPoint = SpotAccessPoint.builder()
-                    .spot(spot)
-                    .latitude(candidate.latitude())
-                    .longitude(candidate.longitude())
-                    .label(candidate.name())
-                    .source(AccessPointSource.KAKAO_LOCAL)
-                    .build();
+            transactionTemplate.executeWithoutResult(status -> {
+                SpotAccessPoint accessPoint = SpotAccessPoint.builder()
+                        .spot(spot)
+                        .latitude(candidate.latitude())
+                        .longitude(candidate.longitude())
+                        .label(candidate.name())
+                        .source(AccessPointSource.KAKAO_LOCAL)
+                        .build();
 
-            spotAccessPointRepository.save(accessPoint);
-            spot.addAccessPoint(accessPoint);
-            spot.assignPrimaryAccessPoint(accessPoint);
-            spot.updateAccessType(AccessType.NEEDS_ENTRANCE);
-            spotRepository.save(spot);
+                spotAccessPointRepository.save(accessPoint);
+                spot.addAccessPoint(accessPoint);
+                spot.assignPrimaryAccessPoint(accessPoint);
+                spot.updateAccessType(AccessType.NEEDS_ENTRANCE);
+                spotRepository.save(spot);
+            });
 
             return candidate;
         }
@@ -92,8 +103,10 @@ public class SpotNavigationService {
         // 5. 검색은 정상이었는데 쓸 만한 후보가 없는 경우에만 실패로 확정한다.
         //    재시도해도 결과가 달라지지 않으므로 다음부터는 탐색을 건너뛴다.
         log.warn("⚠️ [주차장 보정 탐색 실패 처리 - RESOLVE_FAILED] spotId: {}", spot.getId());
-        spot.updateAccessType(AccessType.RESOLVE_FAILED);
-        spotRepository.save(spot);
+        transactionTemplate.executeWithoutResult(status -> {
+            spot.updateAccessType(AccessType.RESOLVE_FAILED);
+            spotRepository.save(spot);
+        });
         return originOf(spot);
     }
 
